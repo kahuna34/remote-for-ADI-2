@@ -38,7 +38,19 @@ App und Host melden neue Versionen; die Prüfung ist abschaltbar und fragt nur b
 
 ## Screenshots
 
-Android-Smartphone und -Tablet sowie der Host am Mac; die Bilder zeigen die englische Oberfläche. Aufbau und verfügbare Regler hängen vom Gerätemodell ab.
+Desktop-Oberfläche von Remote for ADI-2 Host 1.4 mit einem ADI-2 DAC (Windows), danach Android-Smartphone und -Tablet sowie das Host-Menü am Mac; die Bilder zeigen die englische Oberfläche. Aufbau und verfügbare Regler hängen vom Gerätemodell ab.
+
+| Desktop: Übersicht |
+| --- |
+| ![Desktop-Übersicht mit Kanalzügen, parametrischem EQ und Analyzer](screenshots/desktop/overview.png) |
+
+| Desktop: Outputs | Desktop: EQ & Presets |
+| --- | --- |
+| ![Desktop-Ausgänge mit Fadern, Metern, Klangoptionen und Player](screenshots/desktop/outputs.png) | ![Desktop-EQ- und Preset-Seite](screenshots/desktop/eq.png) |
+
+| Desktop: Geräteeinstellungen | Desktop: Status |
+| --- | --- |
+| ![Desktop-Geräteeinstellungen](screenshots/desktop/device.png) | ![Desktop-Statusseite](screenshots/desktop/status.png) |
 
 | Smartphone: Ausgänge | Smartphone: EQ | Smartphone: Eigene Ansicht |
 | --- | --- | --- |
