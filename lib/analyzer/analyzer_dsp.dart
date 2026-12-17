@@ -8,7 +8,7 @@ enum AnalyzerView { spectrum }
 
 enum AnalyzerBallistics { fast, medium, slow }
 
-/// Log-spaced ISO centres from nominal 25 Hz through 20 kHz.
+/// DC at index zero, then log-spaced ISO centres from 16 Hz through 20 kHz.
 enum AnalyzerBandResolution {
   third(3),
   sixth(6),
@@ -16,9 +16,12 @@ enum AnalyzerBandResolution {
 
   const AnalyzerBandResolution(this.bandsPerOctave);
   final int bandsPerOctave;
-  int get count => 29 * bandsPerOctave ~/ 3 + 1;
-  double centre(int band) =>
-      (1000 * math.pow(10, (band * 3 / bandsPerOctave - 16) / 10)).toDouble();
+  int get count => 31 * bandsPerOctave ~/ 3 + 2;
+  double centre(int band) => band == 0
+      ? 0
+      : (1000 * math.pow(10, ((band - 1) * 3 / bandsPerOctave - 18) / 10))
+            .toDouble();
+  double get dcCutoff => centre(1) / edgeRatio;
   double get edgeRatio => math.pow(10, 0.15 / bandsPerOctave).toDouble();
 }
 
@@ -35,12 +38,27 @@ int analyzerBassSize(int sampleRate) => analyzerFastSize(sampleRate) * 4;
 double analyzerBassLimit(int sampleRate) => 300;
 
 const analyzerFloor = -120.0;
+
+/// Infer the transmitted grid from its length: current DC + 16 Hz grid,
+/// previous 16 Hz grid, or historical 25 Hz grid. Missing bands stay silent.
+List<double> normalizeAnalyzerBands(
+  List<double> levels,
+  AnalyzerBandResolution r,
+) {
+  if (levels.isEmpty || levels.length == r.count) return levels;
+  final missing = r.count - levels.length;
+  if (missing == 1 || missing == 1 + 2 * r.bandsPerOctave ~/ 3) {
+    return [...List<double>.filled(missing, analyzerFloor), ...levels];
+  }
+  throw const FormatException('Analyzer band count');
+}
+
 double amplitudeDb(double value) => value <= 0
     ? analyzerFloor
     : (20 * math.log(value) / math.ln10).clamp(analyzerFloor, 12).toDouble();
 double logFrequency(double hz) =>
-    (math.log(hz.clamp(20, 20000) / 20) / math.log(1000));
-double frequencyAt(double x) => (20 * math.pow(1000, x.clamp(0, 1))).toDouble();
+    (math.log(hz.clamp(16, 20000) / 16) / math.log(1250));
+double frequencyAt(double x) => (16 * math.pow(1250, x.clamp(0, 1))).toDouble();
 
 class AnalyzerFrame {
   const AnalyzerFrame({
@@ -144,12 +162,17 @@ class AnalyzerFrame {
             .toList() ??
         const [],
     bassBinHz: (m['bassBinHz'] as num?)?.toDouble() ?? 0,
-    bandLevels:
-        (m['bandLevels'] as List?)
-            ?.cast<num>()
-            .map((v) => v.toDouble())
-            .toList() ??
-        const [],
+    bandLevels: normalizeAnalyzerBands(
+      (m['bandLevels'] as List?)
+              ?.cast<num>()
+              .map((v) => v.toDouble())
+              .toList() ??
+          const [],
+      AnalyzerBandResolution.values.firstWhere(
+        (r) => r.bandsPerOctave == m['bandsPerOctave'],
+        orElse: () => AnalyzerBandResolution.third,
+      ),
+    ),
     bandResolution: AnalyzerBandResolution.values.firstWhere(
       (r) => r.bandsPerOctave == m['bandsPerOctave'],
       orElse: () => AnalyzerBandResolution.third,
@@ -474,28 +497,45 @@ class AnalyzerEnvelope {
 }
 
 /// Integrate the fraction of each bin's frequency cell covered by the band.
-/// This conserves power across adjacent bands, including bands narrower than a
-/// bin. Hann ENBW = 1.5 bins. Bass uses the longer FFT once it has warmed up.
+/// Bandpasses integrate fractional cells, including bands narrower than a bin.
+/// Bins 0/1 and bin centres below dcCutoff belong exclusively to DC.
+/// Hann ENBW = 1.5 bins. Bass uses the longer FFT once it has warmed up.
 List<double> octaveBandDb(
   AnalyzerFrame frame,
   AnalyzerBandResolution resolution,
-) =>
-    frame.bandLevels.length == resolution.count &&
-        frame.bandResolution == resolution
-    ? frame.bandLevels
+) => frame.bandLevels.isNotEmpty && frame.bandResolution == resolution
+    ? normalizeAnalyzerBands(frame.bandLevels, resolution)
     : List.generate(resolution.count, (band) {
         final centre = resolution.centre(band);
-        final lo = centre / resolution.edgeRatio;
-        final hi = centre * resolution.edgeRatio;
+        final lo = band == 0 ? 0.0 : centre / resolution.edgeRatio;
+        final hi = band == 0
+            ? resolution.dcCutoff
+            : centre * resolution.edgeRatio;
         final bass =
             hi <= analyzerBassLimit(frame.sampleRate) &&
             frame.bassSpectrum.isNotEmpty;
         final bins = bass ? frame.bassSpectrum : frame.spectrum;
         final spacing = bass ? frame.bassBinHz : frame.binHz;
-        double power = 0;
-        final first = math.max(0, (lo / spacing - 0.5).ceil());
+        // A periodic Hann's DC lobe has amplitude DC in bins 0 and 1
+        // (their coherent-gain scales differ). Remove that lobe before band
+        // integration, and assign its un-doubled DC power only to band zero.
+        final dcPower = bins.isEmpty ? 0.0 : bins[0] * bins[0];
+        // Bins 0/1 are reserved for DC, including a coarse FFT's Hann lobe.
+        // DC uses mean-square reference; other integrated bins use sine power.
+        double power = band == 0
+            ? 1.5 * dcPower +
+                  (bins.length > 1
+                      ? math.max(0.0, bins[1] * bins[1] - dcPower)
+                      : 0)
+            : 0;
+        final first = band == 0 ? 2 : math.max(2, (lo / spacing - 0.5).ceil());
         final last = math.min(bins.length - 1, (hi / spacing + 0.5).floor());
         for (var k = first; k <= last; k++) {
+          if (k * spacing < resolution.dcCutoff) {
+            if (band == 0) power += bins[k] * bins[k];
+            continue;
+          }
+          if (band == 0) continue;
           final overlap = math.max(
             0.0,
             math.min(
@@ -504,9 +544,10 @@ List<double> octaveBandDb(
                 ) -
                 math.max(lo, (k - 0.5) * spacing),
           );
-          // DC/Nyquist have half-sized one-sided cells and half amplitude.
-          final endpoint = k == 0 || k == bins.length - 1 && !bass;
-          power += bins[k] * bins[k] * overlap / spacing * (endpoint ? 4 : 1);
+          // Nyquist has a half-sized one-sided cell and half amplitude.
+          final endpoint = k == bins.length - 1 && !bass;
+          final binPower = bins[k] * bins[k];
+          power += binPower * overlap / spacing * (endpoint ? 4 : 1);
         }
         return amplitudeDb(math.sqrt(power / 1.5));
       });
@@ -516,17 +557,24 @@ List<double> thirdOctaveDb(AnalyzerFrame frame) =>
 
 /// One value per log-axis pixel, including both endpoints. Interpolate between
 /// bin levels in the sparse bass region; preserve bin maxima in dense columns.
-List<double> logSpectrumDb(List<double> db, double binHz, int columns) {
+List<double> logSpectrumDb(
+  List<double> db,
+  double binHz,
+  int columns, {
+  double minFrequency = 16,
+}) {
+  double frequency(double x) =>
+      (minFrequency * math.pow(20000 / minFrequency, x.clamp(0, 1))).toDouble();
   if (db.isEmpty || columns < 2) return const [];
   return List.generate(columns, (column) {
-    final position = (frequencyAt(column / (columns - 1)) / binHz).clamp(
+    final position = (frequency(column / (columns - 1)) / binHz).clamp(
       0.0,
       db.length - 1.0,
     );
     final left = position.floor(), right = math.min(left + 1, db.length - 1);
     var value = db[left] + (db[right] - db[left]) * (position - left);
-    final lo = frequencyAt((column - 0.5) / (columns - 1)) / binHz;
-    final hi = frequencyAt((column + 0.5) / (columns - 1)) / binHz;
+    final lo = frequency((column - 0.5) / (columns - 1)) / binHz;
+    final hi = frequency((column + 0.5) / (columns - 1)) / binHz;
     if (hi - lo >= 1) {
       for (
         var k = math.max(1, lo.ceil());

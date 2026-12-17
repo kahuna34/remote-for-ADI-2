@@ -4,6 +4,8 @@
 import 'package:flutter/material.dart';
 
 import 'responsive_layout.dart';
+import '../app_settings.dart';
+import '../desktop/host_interface.dart';
 
 abstract final class Palette {
   static const bg = Color(0xFF1D2329);
@@ -56,6 +58,33 @@ TextStyle ts(
   );
 }
 
+/// Desktop-Oberfläche des Hosts: größere Schrift (klein +3 pt, min. 12 pt).
+/// In Desktop-Widgets, Desktop-Zweigen und deren Popups verwenden;
+/// Kompakt und die App bleiben bei [ts].
+double desktopFontSize(double size) => size <= 14
+    ? (size + 3).clamp(12.0, 17.0).toDouble()
+    : size <= 24
+    ? size + 2
+    : size;
+
+TextStyle dts(
+  double size, {
+  double weight = 400,
+  double width = 100,
+  Color color = Palette.text,
+  bool narrow = false,
+  double? height,
+  double? spacing,
+}) => ts(
+  desktopFontSize(size),
+  weight: weight,
+  width: width,
+  color: color,
+  narrow: narrow,
+  height: height,
+  spacing: spacing,
+);
+
 /// Einheitliche Beschriftung der Bedientasten auf der Hauptansicht.
 TextStyle buttonLabelStyle(BuildContext context) =>
     ts(isTablet(context) ? 15 : 14, weight: 600);
@@ -83,6 +112,8 @@ ThemeData buildTheme() {
     surfaceContainer: Palette.surf,
     outline: Palette.line,
   );
+  final desktop = hostHasInterface && AppSettings.instance.desktopDesign;
+  final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(6));
   final base = ThemeData(colorScheme: scheme, useMaterial3: true);
   return base.copyWith(
     scaffoldBackgroundColor: Palette.bg,
@@ -91,6 +122,24 @@ ThemeData buildTheme() {
       bodyColor: Palette.text,
       displayColor: Palette.text,
     ),
+    iconButtonTheme: desktop
+        ? IconButtonThemeData(style: IconButton.styleFrom(shape: shape))
+        : base.iconButtonTheme,
+    outlinedButtonTheme: desktop
+        ? OutlinedButtonThemeData(
+            style: OutlinedButton.styleFrom(shape: shape, textStyle: dts(13)),
+          )
+        : base.outlinedButtonTheme,
+    elevatedButtonTheme: desktop
+        ? ElevatedButtonThemeData(
+            style: ElevatedButton.styleFrom(shape: shape, textStyle: dts(13)),
+          )
+        : base.elevatedButtonTheme,
+    segmentedButtonTheme: desktop
+        ? SegmentedButtonThemeData(
+            style: ButtonStyle(shape: WidgetStatePropertyAll(shape)),
+          )
+        : base.segmentedButtonTheme,
     appBarTheme: AppBarTheme(
       backgroundColor: Palette.bg,
       surfaceTintColor: Colors.transparent,
@@ -158,12 +207,15 @@ ThemeData buildTheme() {
         foregroundColor: Palette.bg,
         textStyle: ts(15, weight: 600),
         padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 18),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        shape: desktop
+            ? shape
+            : RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         foregroundColor: Palette.text,
+        shape: desktop ? shape : null,
         textStyle: ts(15, weight: 600),
       ),
     ),

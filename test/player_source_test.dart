@@ -3,8 +3,10 @@ import 'package:adi2_remote/host/host_client.dart';
 import 'package:adi2_remote/media/now_playing.dart';
 import 'package:adi2_remote/media/player_source.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/material.dart';
 
 class _Host extends HostClient {
+  bool get observed => hasListeners;
   final sent = <String>[];
   @override
   bool get connected => true;
@@ -31,6 +33,46 @@ class _Phone extends NowPlaying {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets(
+    'PlayerSourceView releases old controller and host on replacement',
+    (tester) async {
+      final firstHost = _Host()..playerAvailable = true;
+      final nextHost = _Host()..playerAvailable = true;
+      final first = _Device(firstHost);
+      final next = _Device(nextHost);
+      PlayerSource? source;
+      Future<void> show(_Device device) => tester.pumpWidget(
+        MaterialApp(
+          home: PlayerSourceView(
+            deviceController: device,
+            builder: (_, value) {
+              source = value;
+              return const SizedBox();
+            },
+          ),
+        ),
+      );
+      await show(first);
+      expect(firstHost.sent, ['player_subscribe:']);
+      await show(next);
+      expect(nextHost.sent, ['player_subscribe:']);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(firstHost.sent, ['player_subscribe:', 'player_unsubscribe:']);
+      expect(firstHost.observed, isFalse);
+      first.dispose();
+      nextHost.playing(true);
+      await tester.pump();
+      await source!.command('next');
+      expect(nextHost.sent.last, 'player_command:next');
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(nextHost.sent.last, 'player_unsubscribe:');
+      expect(nextHost.observed, isFalse);
+      next.dispose();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'lokal spielend + Host pausiert → lokal, beide spielend → Host; Abo bleibt aktiv',
     (tester) async {

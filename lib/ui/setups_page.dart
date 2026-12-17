@@ -1,6 +1,10 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
+
+import 'desktop/desktop_popup.dart';
+import '../desktop/host_interface.dart';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../device/adi2_controller.dart';
 import '../app_settings.dart';
@@ -13,14 +17,33 @@ import '../eq/eq_model.dart';
 import '../l10n/l10n.dart';
 import '../protocol/adi2_codec.dart';
 import '../protocol/adi2_params.dart';
-import 'backup_page.dart';
+import 'backup_page.dart' if (dart.library.js_interop) 'backup_page_web.dart';
+import 'setup_files_section.dart'
+    if (dart.library.js_interop) 'setup_files_section_web.dart';
 import 'eq_page.dart';
 import 'outputs_page.dart';
+import 'export_file.dart' if (dart.library.js_interop) 'export_file_web.dart';
+import '../platform/browser_download.dart';
 import 'theme.dart';
 import 'responsive_layout.dart';
+import 'device_setup_section.dart';
+import 'desktop/desktop_widgets.dart';
+import '../eq/eq_library_feature.dart';
+import '../eq/eq_preset_library.dart';
+
+part 'desktop/desktop_eq_workspace.dart';
+part 'desktop/desktop_setups.dart';
 
 class SetupsPage extends StatefulWidget {
-  const SetupsPage({super.key, required this.ctrl});
+  const SetupsPage({
+    super.key,
+    required this.ctrl,
+    this.desktopEq = false,
+    this.desktopSetups = false,
+    this.initialTarget,
+  });
+  final bool desktopEq, desktopSetups;
+  final int? initialTarget;
   final Adi2Controller ctrl;
 
   @override
@@ -46,19 +69,38 @@ class _SetupsPageState extends State<SetupsPage> {
   bool _right = false;
   bool _includeBassTreble = true;
   int _band = 0;
+  String _desktopTab = 'device';
+  AppEqPreset? _desktopSelectedPreset;
+
+  void _desktopRefresh(VoidCallback action) => setState(action);
+  String _desktopQuery = '';
+  Future<List<EqLibraryEntry>>? _desktopLibrary;
   int _slot = 0;
+  int _setupSlot = 1;
   double? _readProgress;
   double? _transferProgress;
 
   Adi2Controller get c => widget.ctrl;
-  int get _target => _selectedTarget ?? c.selectedOutput ?? Adi2Addr.line;
+  int get _target {
+    final target = widget.desktopEq && _selectedTarget != Adi2Addr.input
+        ? c.selectedOutput ?? Adi2Addr.line
+        : _selectedTarget ?? c.selectedOutput ?? Adi2Addr.line;
+    return widget.desktopEq &&
+            target == Adi2Addr.input &&
+            c.variant?.hasInput != true
+        ? Adi2Addr.line
+        : target;
+  }
+
   int get _eqAddress =>
       _editor.dual && _right ? Adi2Addr.presetEqR : Adi2Addr.presetEqL;
 
   @override
   void initState() {
     super.initState();
-    _selectedTarget = _target;
+    _setupSlot = c.lastLoadedSetup ?? 1;
+    _selectedTarget = widget.initialTarget ?? _target;
+    if (widget.desktopSetups) return;
     _run(() async {
       _items = await EqLibrary.load();
       if (!mounted) return;
@@ -85,6 +127,55 @@ class _SetupsPageState extends State<SetupsPage> {
     }
   }
 
+  // Both designs share the preview state, target and controller write path.
+  Widget _listenControl(String targetName, {bool desktop = false}) => SizedBox(
+    width: double.infinity,
+    child: Semantics(
+      toggled: _listen,
+      child: OutlinedButton.icon(
+        key: const ValueKey('eq-listen'),
+        onPressed:
+            _busy ||
+                (desktop && c.hostReconnecting) ||
+                (desktop &&
+                    !_listen &&
+                    (_desktopTab == 'device'
+                        ? _desktopSlotPreset() == null
+                        : _desktopSelectedPreset == null))
+            ? null
+            : () {
+                if (desktop && !_listen && _desktopTab == 'device') {
+                  final preset = _desktopSlotPreset()!;
+                  _editor.loadAppPreset(preset);
+                  _enableLibraryBt = false;
+                }
+                setState(() => _listen = !_listen);
+                _sendEditor();
+              },
+        style: OutlinedButton.styleFrom(
+          backgroundColor: _listen ? Palette.amber : Palette.bg,
+          foregroundColor: _listen ? Palette.bg : Palette.text,
+          side: BorderSide(color: _listen ? Palette.amber : Palette.line),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(desktop ? 0 : 10),
+          ),
+          textStyle: (desktop ? dts : ts)(14, weight: 600),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        ),
+        icon: Icon(
+          _listen ? Icons.headphones : Icons.headphones_outlined,
+          size: 18,
+        ),
+        label: Text(
+          _listen
+              ? trf('Anhören auf {output}', {'output': targetName})
+              : trf('Auf {output} anhören', {'output': targetName}),
+          textAlign: TextAlign.center,
+        ),
+      ),
+    ),
+  );
+
   void _sendEditor() {
     if (!_listen) return;
     applyEqEditor(c, _target, _editor, enableBassTreble: _enableLibraryBt);
@@ -101,13 +192,17 @@ class _SetupsPageState extends State<SetupsPage> {
     }
   }
 
-  void _loadAppPreset(AppEqPreset preset) {
+  void _loadAppPreset(AppEqPreset preset, {bool apply = false}) {
     setState(() {
       _enableLibraryBt = preset.left[20] == 1;
       _editor.loadAppPreset(preset);
       _right = false;
     });
-    _sendEditor();
+    if (widget.desktopEq && apply) {
+      applyEqEditor(c, _target, _editor, enableBassTreble: _enableLibraryBt);
+    } else {
+      _sendEditor();
+    }
     _msg(trf('{name} geladen', {'name': preset.name}));
   }
 
@@ -165,7 +260,7 @@ class _SetupsPageState extends State<SetupsPage> {
     var editedName = device
         ? name.characters.take(nameLength).toString()
         : name;
-    return showDialog<String>(
+    return showDesktopDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(title),
@@ -306,18 +401,19 @@ class _SetupsPageState extends State<SetupsPage> {
   }
 
   Future<void> _share(AppEqPreset preset) async {
+    if (kIsWeb) {
+      downloadJson(preset.encode(), 'EQ.adi2eq.json');
+      return;
+    }
     final file = await EqLibrary.exportFile(preset);
     if (!mounted) return;
-    final box = context.findRenderObject() as RenderBox?;
-    await SharePlus.instance.share(
-      ShareParams(
-        files: [XFile(file.path, mimeType: 'application/json')],
-        subject: preset.name,
-        sharePositionOrigin: box == null
-            ? null
-            : box.localToGlobal(Offset.zero) & box.size,
-      ),
+    final saved = await exportFile(
+      context,
+      file,
+      fileName: file.uri.pathSegments.last,
+      subject: preset.name,
     );
+    if (saved) _msg(tr('EQ-Preset exportiert.'));
   }
 
   Future<void> _appAction(String action, AppEqPreset preset) async {
@@ -337,6 +433,20 @@ class _SetupsPageState extends State<SetupsPage> {
             else
               item,
         ]);
+        final favoriteKey = _desktopFavoriteKey(preset);
+        if (AppSettings.instance.eqFavorites.contains(favoriteKey)) {
+          await AppSettings.instance.toggleEqFavorite(favoriteKey);
+          await AppSettings.instance.toggleEqFavorite(
+            _desktopFavoriteKey(
+              AppEqPreset(
+                name: name,
+                dual: preset.dual,
+                left: preset.left,
+                right: preset.right,
+              ),
+            ),
+          );
+        }
       case 'share':
         await _share(preset);
       case 'delete':
@@ -346,6 +456,10 @@ class _SetupsPageState extends State<SetupsPage> {
           tr('Löschen'),
         )) {
           await _saveItems(_items.where((p) => !identical(p, preset)).toList());
+          final favoriteKey = _desktopFavoriteKey(preset);
+          if (AppSettings.instance.eqFavorites.contains(favoriteKey)) {
+            await AppSettings.instance.toggleEqFavorite(favoriteKey);
+          }
         }
     }
   }
@@ -362,7 +476,7 @@ class _SetupsPageState extends State<SetupsPage> {
   }
 
   Future<void> _library() async {
-    await showModalBottomSheet<void>(
+    await showDesktopPopup<void>(
       context: context,
       isScrollControlled: true,
       builder: (sheetContext) => StatefulBuilder(
@@ -437,7 +551,7 @@ class _SetupsPageState extends State<SetupsPage> {
   }
 
   Future<bool> _confirm(String title, String message, String button) async =>
-      await showDialog<bool>(
+      await showDesktopDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: Text(title),
@@ -483,7 +597,7 @@ class _SetupsPageState extends State<SetupsPage> {
     if (name != null) await c.renameSetup(n, name);
   }
 
-  Future<void> _transferInfo() => showModalBottomSheet<void>(
+  Future<void> _transferInfo() => showDesktopPopup<void>(
     context: context,
     isScrollControlled: true,
     constraints: BoxConstraints(
@@ -545,7 +659,7 @@ class _SetupsPageState extends State<SetupsPage> {
     var settings = prepared.settings != null;
     var presets = prepared.presets.isNotEmpty;
     var setups = prepared.setups.isNotEmpty && !c.viaHost;
-    final ok = await showDialog<bool>(
+    final ok = await showDesktopDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, update) => AlertDialog(
@@ -742,44 +856,7 @@ class _SetupsPageState extends State<SetupsPage> {
           ],
         ),
         const SizedBox(height: 8),
-        SizedBox(
-          width: double.infinity,
-          child: Semantics(
-            toggled: _listen,
-            child: OutlinedButton.icon(
-              key: const ValueKey('eq-listen'),
-              onPressed: _busy
-                  ? null
-                  : () {
-                      setState(() => _listen = !_listen);
-                      _sendEditor();
-                    },
-              style: OutlinedButton.styleFrom(
-                backgroundColor: _listen ? Palette.amber : Palette.bg,
-                foregroundColor: _listen ? Palette.bg : Palette.text,
-                side: BorderSide(color: _listen ? Palette.amber : Palette.line),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                textStyle: ts(14, weight: 600),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 12,
-                ),
-              ),
-              icon: Icon(
-                _listen ? Icons.headphones : Icons.headphones_outlined,
-                size: 18,
-              ),
-              label: Text(
-                _listen
-                    ? trf('Anhören auf {output}', {'output': targetName})
-                    : trf('Auf {output} anhören', {'output': targetName}),
-                textAlign: TextAlign.center,
-              ),
-            ),
-          ),
-        ),
+        _listenControl(targetName),
         const SizedBox(height: 8),
         if (AppSettings.instance.eqLibraryEnabled)
           Align(
@@ -908,6 +985,9 @@ class _SetupsPageState extends State<SetupsPage> {
               borderRadius: BorderRadius.circular(10),
               onTap: _busy ? null : () => _selectSlot(slot),
               onLongPress: _busy ? null : () => _run(() => _renameSlot(slot)),
+              onSecondaryTap: hostHasInterface && !_busy
+                  ? () => _run(() => _renameSlot(slot))
+                  : null,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 child: Row(
@@ -1012,8 +1092,14 @@ class _SetupsPageState extends State<SetupsPage> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([c, AppSettings.instance]),
+    listenable: Listenable.merge([
+      c,
+      c.selectedOutputChanges,
+      AppSettings.instance,
+    ]),
     builder: (context, _) {
+      if (widget.desktopEq) return _desktopEqWorkspace();
+      if (widget.desktopSetups) return _desktopSetups();
       final variant = c.variant;
       if (variant == null) return const SizedBox.shrink();
       final targets = [
@@ -1109,7 +1195,12 @@ class _SetupsPageState extends State<SetupsPage> {
                                           c.viaHost ||
                                           (c.offline && !c.isSetupPrepared(n))
                                       ? null
-                                      : () => _run(() => c.loadSetup(n)),
+                                      : () => _run(() async {
+                                          await c.loadSetup(n);
+                                          if (mounted) {
+                                            setState(() => _setupSlot = n);
+                                          }
+                                        }),
                                   child: Text(tr('Laden')),
                                 ),
                                 TextButton(
@@ -1125,6 +1216,11 @@ class _SetupsPageState extends State<SetupsPage> {
                         ),
                       ),
                   ]),
+                  if (!kIsWeb)
+                    SetupFilesSection(
+                      ctrl: c,
+                      suggestedName: _setupName(_setupSlot),
+                    ),
                   _section(tr('Weiteres'), [
                     if (c.offline)
                       ListTile(
@@ -1144,7 +1240,7 @@ class _SetupsPageState extends State<SetupsPage> {
                                 }
                               },
                       )
-                    else ...[
+                    else if (!kIsWeb) ...[
                       ListTile(
                         contentPadding: EdgeInsets.zero,
                         title: Text(tr('Backup sichern / laden')),

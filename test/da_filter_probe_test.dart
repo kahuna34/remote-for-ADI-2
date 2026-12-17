@@ -35,6 +35,7 @@ class _Midi implements MidiCommand {
   final bool acceptsSdLd;
   final int revision;
   int filter;
+  final outputFilters = {Adi2Addr.ph12: 0, Adi2Addr.ph34: 0};
   bool answerStatus = true;
   bool answerFilter = true;
   bool omitFilterAfterWrite = false;
@@ -58,7 +59,12 @@ class _Midi implements MidiCommand {
     for (final packet in buildSetParams(model.id, [
       const Adi2Param(Adi2Addr.line, OutIdx.mute, 1),
       if (answerFilter && !(omitFilterAfterWrite && writes.isNotEmpty))
-        Adi2Param(Adi2Addr.line, OutIdx.daFilter, filter),
+        for (final address in Adi2Controller.volumeAddresses)
+          Adi2Param(
+            address,
+            OutIdx.daFilter,
+            address == Adi2Addr.line ? filter : outputFilters[address]!,
+          ),
     ])) {
       packets.add(MidiPacket(packet, 0, device));
     }
@@ -104,9 +110,15 @@ class _Midi implements MidiCommand {
       }
       writes.add(p);
       targets.add(deviceId);
-      if (p.address == Adi2Addr.line && p.index == OutIdx.daFilter) {
+      if (Adi2Controller.volumeAddresses.contains(p.address) &&
+          p.index == OutIdx.daFilter) {
         if (ignoreRestore && p.value != 5) continue;
-        filter = p.value == 5 && !acceptsSdLd ? 4 : p.value;
+        final value = p.value == 5 && !acceptsSdLd ? 4 : p.value;
+        if (p.address == Adi2Addr.line) {
+          filter = value;
+        } else {
+          outputFilters[p.address] = value;
+        }
       }
     }
   }
@@ -171,6 +183,102 @@ void main() {
     return c;
   }
 
+  // Round 58 replaces Round 56's common-value/deduplicated-write assumptions:
+  // MIDI readback and the device menu confirm independent output filters.
+  _t('Round 58: DAC output filters read and write independently', (
+    tester,
+  ) async {
+    final midi = _Midi(revision: 2, filter: 0);
+    final c = await connect(tester, midi);
+    await _advance(tester, 800);
+    final expected = {Adi2Addr.line: 1, Adi2Addr.ph12: 0, Adi2Addr.ph34: 0};
+    final def = outputParams(
+      Adi2Variant.dac,
+      phones: false,
+      ess: true,
+    ).firstWhere((d) => d.index == OutIdx.daFilter);
+
+    void expectFilters() {
+      for (final entry in expected.entries) {
+        expect(c.outputDaFilterValue(entry.key), entry.value);
+        expect(c.confirmedValue(entry.key, OutIdx.daFilter), entry.value);
+        expect(c.formatOutputDaFilter(entry.key), def.format(entry.value));
+      }
+    }
+
+    midi.writes.clear();
+    c.set(Adi2Addr.line, OutIdx.daFilter, 1);
+    expect(midi.writes, const [Adi2Param(Adi2Addr.line, OutIdx.daFilter, 1)]);
+    for (final entry in expected.entries) {
+      expect(c.outputDaFilterValue(entry.key), entry.value);
+    }
+    await _advance(tester, 600);
+    expectFilters();
+    expect(midi.writes, hasLength(1));
+    for (final address in Adi2Controller.volumeAddresses) {
+      expect(c.outputDaFilterFollowsLine(address), isFalse);
+      for (var value = def.min; value <= def.max; value++) {
+        expect(
+          c.isParamValueDisabled(address, OutIdx.daFilter, value),
+          isFalse,
+        );
+      }
+      midi.writes.clear();
+      c.set(address, OutIdx.daFilter, 3);
+      expected[address] = 3;
+      expect(midi.writes, [Adi2Param(address, OutIdx.daFilter, 3)]);
+      for (final entry in expected.entries) {
+        expect(c.outputDaFilterValue(entry.key), entry.value);
+      }
+      await _advance(tester, 600);
+      expectFilters();
+      // A different device value also applies only to its own output.
+      if (address == Adi2Addr.line) {
+        midi.filter = 4;
+      } else {
+        midi.outputFilters[address] = 4;
+      }
+      midi.reply();
+      expected[address] = 4;
+      expectFilters();
+      expect(midi.writes, hasLength(1));
+    }
+    midi.writes.clear();
+    const params = [
+      Adi2Param(Adi2Addr.line, OutIdx.daFilter, 1),
+      Adi2Param(Adi2Addr.ph12, OutIdx.daFilter, 2),
+      Adi2Param(Adi2Addr.ph34, OutIdx.daFilter, 3),
+    ];
+    c.setMany(params);
+    expect(midi.writes, params);
+    for (final p in params) {
+      expected[p.address] = p.value;
+      expect(c.outputDaFilterValue(p.address), p.value);
+    }
+    await _advance(tester, 600);
+    expectFilters();
+  });
+
+  for (final address in Adi2Controller.volumeAddresses) {
+    _t('Round 58: DAC partial filter reply at $address stays local', (
+      tester,
+    ) async {
+      final midi = _Midi(revision: 2)..answerFilter = false;
+      final c = await connect(tester, midi);
+      for (final packet in buildSetParams(midi.model.id, [
+        Adi2Param(address, OutIdx.daFilter, 1),
+      ])) {
+        midi.packets.add(MidiPacket(packet, 0, midi.device));
+      }
+      for (final output in Adi2Controller.volumeAddresses) {
+        final expected = output == address ? 1 : null;
+        expect(c.outputDaFilterValue(output), expected);
+        expect(c.confirmedValue(output, OutIdx.daFilter), expected);
+      }
+      expect(midi.writes, isEmpty);
+    });
+  }
+
   for (final accepts in [true, false]) {
     _t('SD LD wird ${accepts ? 'angenommen' : 'auf 4 begrenzt'}', (
       tester,
@@ -188,6 +296,7 @@ void main() {
       expect(c.confirmedValue(Adi2Addr.line, OutIdx.daFilter), 2);
       expect(settings.daFilterProbePending(serial), isNull);
       for (final a in Adi2Controller.volumeAddresses) {
+        // Each DAC output is editable, subject to converter capabilities.
         expect(c.isParamValueDisabled(a, OutIdx.daFilter, 5), !accepts);
         expect(c.isParamValueDisabled(a, OutIdx.daFilter, 4), isFalse);
       }

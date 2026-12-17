@@ -1,3 +1,5 @@
+import 'desktop/desktop_popup.dart';
+
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -28,7 +30,10 @@ class PlayerWindowView extends StatelessWidget {
                 const SizedBox(height: 24),
                 Text(
                   tr('Kein Player aktiv'),
-                  style: ts(22, color: Palette.muted),
+                  style: (usesDesktopPopups ? dts : ts)(
+                    22,
+                    color: Palette.muted,
+                  ),
                 ),
               ],
             ),
@@ -46,10 +51,10 @@ class PlayerWindowView extends StatelessWidget {
             : math
                   .min(box.maxWidth - 64, box.maxHeight - 250)
                   .clamp(80.0, 600.0);
-        final art = ClipRRect(
+        Widget artOf(double size) => ClipRRect(
           borderRadius: BorderRadius.circular(20),
           child: SizedBox.square(
-            dimension: artSize,
+            dimension: size,
             child: info.art == null
                 ? const ColoredBox(
                     color: Palette.surf2,
@@ -64,6 +69,8 @@ class PlayerWindowView extends StatelessWidget {
                   ),
           ),
         );
+        final art = artOf(artSize);
+
         final details = Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: horizontal
@@ -75,7 +82,7 @@ class PlayerWindowView extends StatelessWidget {
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
               textAlign: horizontal ? TextAlign.start : TextAlign.center,
-              style: ts(
+              style: (usesDesktopPopups ? dts : ts)(
                 compact
                     ? 18
                     : horizontal
@@ -90,7 +97,10 @@ class PlayerWindowView extends StatelessWidget {
                 info.artist!,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: ts(compact ? 15 : 19, color: Palette.muted),
+                style: (usesDesktopPopups ? dts : ts)(
+                  compact ? 15 : 19,
+                  color: Palette.muted,
+                ),
               ),
             ],
             if (info.album?.isNotEmpty == true) ...[
@@ -99,7 +109,7 @@ class PlayerWindowView extends StatelessWidget {
                 info.album!,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: ts(15, color: Palette.muted),
+                style: (usesDesktopPopups ? dts : ts)(15, color: Palette.muted),
               ),
             ],
             SizedBox(height: compact ? 12 : 24),
@@ -120,7 +130,11 @@ class PlayerWindowView extends StatelessWidget {
                 FilledButton(
                   style: FilledButton.styleFrom(
                     padding: EdgeInsets.all(compact ? 12 : 20),
-                    shape: const CircleBorder(),
+                    shape: usesDesktopPopups
+                        ? RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(6),
+                          )
+                        : const CircleBorder(),
                   ),
                   onPressed: source.controlsEnabled
                       ? () => source.command(info.playing ? 'pause' : 'play')
@@ -144,6 +158,30 @@ class PlayerWindowView extends StatelessWidget {
             ),
           ],
         );
+        // Hochformat: das Cover füllt den Platz, der neben Titel und Tasten
+        // übrig bleibt, damit nichts gescrollt werden muss.
+        if (!horizontal && !compact) {
+          return Padding(
+            padding: const EdgeInsets.all(32),
+            child: Column(
+              children: [
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, space) => Center(
+                      child: artOf(
+                        math
+                            .min(space.maxWidth, space.maxHeight)
+                            .clamp(0.0, 600.0),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 24),
+                details,
+              ],
+            ),
+          );
+        }
         return SingleChildScrollView(
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: box.maxHeight),

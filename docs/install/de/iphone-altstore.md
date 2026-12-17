@@ -1,10 +1,12 @@
 # App auf dem iPhone mit AltStore oder SideStore installieren
 
+**Version: 1.4.0 (12)**
+
 [English](../iphone-altstore.md) · [Zurück zu den Downloads](../../README.de.md#iphone)
 
 Die iPhone-App gibt es nicht im App Store. AltStore und SideStore installieren sie mit deiner eigenen Apple-ID und signieren sie regelmäßig neu. Eine kostenlose Apple-ID genügt.
 
-**Dateien:** `Remote-for-ADI-2-iPhone-1.3.0.ipa` oder die AltStore-Quelle aus dem [iPhone-Downloadbereich](../../README.de.md#iphone).
+**Dateien:** `Remote-for-ADI-2-iPhone-1.4.0.ipa` oder die AltStore-Quelle aus dem [iPhone-Downloadbereich](../../README.de.md#iphone).
 **Voraussetzung:** iPhone mit iOS 15 oder neuer, eine Apple-ID, ein Mac oder Windows-PC für die einmalige Einrichtung.
 
 Gut zu wissen:
@@ -42,7 +44,7 @@ AltServer läuft wie Remote for ADI-2 Host im Hintergrund auf deinem Mac oder PC
 
 **Oder mit der IPA-Datei:**
 
-1. `Remote-for-ADI-2-iPhone-1.3.0.ipa` in Safari auf dem iPhone herunterladen (landet in **Dateien → Downloads**).
+1. `Remote-for-ADI-2-iPhone-1.4.0.ipa` in Safari auf dem iPhone herunterladen (landet in **Dateien → Downloads**).
 2. AltStore → **My Apps** → **+** → die IPA wählen.
 
 ### 4. Laufend halten

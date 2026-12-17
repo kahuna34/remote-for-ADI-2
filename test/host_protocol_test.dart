@@ -1,3 +1,5 @@
+import 'package:adi2_remote/host/host_midi_result.dart';
+
 import 'dart:convert';
 
 import 'package:adi2_remote/host/host_pairing.dart';
@@ -6,6 +8,29 @@ import 'package:adi2_remote/protocol/adi2_codec.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('Round 31 MIDI result keeps sent values separate and rejects malformed packets', () {
+    const requested = Adi2Param(3, 12, 60), sent = Adi2Param(3, 12, 55);
+    final data = {
+      'requested': base64Encode(buildSetParams(0x72, [requested]).single),
+      'sent': base64Encode(buildSetParams(0x72, [sent]).single),
+    };
+    final result = HostMidiResult.decode(data);
+    expect(result.requested, [requested]);
+    expect(result.sent, [sent]);
+    expect(HostMidiResult.decode({...data, 'sent': null}).sent, isEmpty);
+    expect(
+      () => HostMidiResult.decode({
+        ...data,
+        'sent': base64Encode(buildRequestAll(0x72)),
+      }),
+      throwsFormatException,
+    );
+    expect(
+      () => HostMidiResult.decode({...data, 'sent': 'invalid'}),
+      throwsFormatException,
+    );
+  });
+
   test('Umschlag, MIDI und richtungsgebundener HMAC', () {
     final key = randomToken();
     final client = HostEnvelope(key, outgoing: 'client', incoming: 'server');

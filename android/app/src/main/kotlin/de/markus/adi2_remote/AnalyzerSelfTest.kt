@@ -126,7 +126,7 @@ internal class AnalyzerSelfTest(
             if (track == null || measuring != null || tonePending) {
                 result.error("busy", "Audio not ready", null); return
             }
-            if (resolution !in listOf(3, 6, 12) || index !in 0 until (29 * resolution / 3 + 1)) {
+            if (resolution !in listOf(3, 6, 12) || index !in 1 until (31 * resolution / 3 + 2)) {
                 result.error("argument", "Invalid band", null); return
             }
             token = generation

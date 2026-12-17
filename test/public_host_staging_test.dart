@@ -14,6 +14,7 @@ void main() {
     });
     const files = {
       'pubspec.yaml': 'name: adi2_remote\nflutter:\n  assets:\n    - assets/images/app_icon.png\n    - assets/eq_library/oratory1990.json\n',
+      'web/index.html': '<html>browser surface</html>',
       'pubspec.lock': '# unchanged lockfile\n',
       'lib/eq/eq_library_feature.dart': 'const bool eqLibraryAvailable = true;',
       'assets/eq_library/oratory1990.json': 'private presets',
@@ -31,6 +32,10 @@ void main() {
     }
     await preparePublicHost(source, stage);
     expect(await Directory('${stage.path}/assets/eq_library').exists(), false);
+    expect(
+      await File('${stage.path}/web/index.html').readAsString(),
+      files['web/index.html'],
+    );
     expect(
       await File('${stage.path}/pubspec.yaml').readAsString(),
       isNot(contains('eq_library/')),

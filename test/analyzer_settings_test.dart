@@ -9,24 +9,71 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   final settings = AppSettings.instance;
   test(
-    'band resolution defaults to third, persists and rejects unknown values',
+    'Medium is the default; rme migrates and supported ballistics persist',
     () async {
-      for (final stored in [null, 99]) {
+      for (final stored in [null, 'unknown', 'rme']) {
+        SharedPreferences.setMockInitialValues({
+          'analyzer_ballistics': ?stored,
+        });
+        await settings.load();
+        expect(settings.analyzerBallistics, AnalyzerBallistics.medium);
+      }
+      for (final value in AnalyzerBallistics.values) {
+        SharedPreferences.setMockInitialValues({
+          'analyzer_ballistics': value.name,
+        });
+        await settings.load();
+        expect(settings.analyzerBallistics, value);
+        await settings.setAnalyzerBallistics(value);
+        expect(
+          (await SharedPreferences.getInstance()).getString(
+            'analyzer_ballistics',
+          ),
+          value.name,
+        );
+        await settings.load();
+        expect(settings.analyzerBallistics, value);
+      }
+    },
+  );
+  test(
+    'band resolution keeps 1/3 or 1/6 and migrates other values to thirds',
+    () async {
+      for (final stored in [
+        null,
+        99,
+        ...AnalyzerBandResolution.values.map((r) => r.bandsPerOctave),
+      ]) {
         SharedPreferences.setMockInitialValues({
           'analyzer_bands_per_octave': ?stored,
         });
         await settings.load();
-        expect(settings.analyzerBandResolution, AnalyzerBandResolution.third);
+        final expected = stored == 6
+            ? AnalyzerBandResolution.sixth
+            : AnalyzerBandResolution.third;
+        expect(settings.analyzerBandResolution, expected);
+        expect(
+          (await SharedPreferences.getInstance()).getInt(
+            'analyzer_bands_per_octave',
+          ),
+          expected.bandsPerOctave,
+        );
       }
+      // Internal setters remain available to legacy clients and DSP tests.
       for (final resolution in AnalyzerBandResolution.values) {
-        SharedPreferences.setMockInitialValues({
-          'analyzer_bands_per_octave': resolution.bandsPerOctave,
-        });
-        await settings.load();
-        expect(settings.analyzerBandResolution, resolution);
         await settings.setAnalyzerBandResolution(resolution);
-        await settings.load();
         expect(settings.analyzerBandResolution, resolution);
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getInt('analyzer_bands_per_octave'),
+          resolution.bandsPerOctave,
+        );
+        await settings.load();
+        final kept = resolution == AnalyzerBandResolution.sixth
+            ? AnalyzerBandResolution.sixth
+            : AnalyzerBandResolution.third;
+        expect(settings.analyzerBandResolution, kept);
+        expect(prefs.getInt('analyzer_bands_per_octave'), kept.bandsPerOctave);
       }
     },
   );

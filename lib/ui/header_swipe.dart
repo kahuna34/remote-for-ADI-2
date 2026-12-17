@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../analyzer/header_content.dart';
@@ -26,7 +27,7 @@ class HeaderSwipe extends StatefulWidget {
 
   static const order = [
     HeaderContent.status,
-    HeaderContent.player,
+    if (!kIsWeb) HeaderContent.player,
     HeaderContent.analyzer,
   ];
 

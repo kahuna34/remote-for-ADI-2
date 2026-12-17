@@ -1,3 +1,4 @@
+import 'package:adi2_remote/ui/desktop/desktop_popup.dart';
 import 'package:adi2_remote/ui/player_bar.dart';
 import 'package:adi2_remote/analyzer/header_content.dart';
 import 'package:adi2_remote/analyzer/analyzer_controller.dart';
@@ -85,7 +86,8 @@ void main() {
   late AppLanguage previousLanguage;
 
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    // These regression tests explicitly exercise the retained Compact.
+    SharedPreferences.setMockInitialValues({'desktop_design': false});
     await AppSettings.instance.load();
     previousLanguage = AppLang.instance.language;
     AppLang.instance.language = AppLanguage.de;
@@ -137,38 +139,66 @@ void main() {
     },
   );
 
-  testWidgets(
-    'Desktop frame-rate setting offers 30/60; test signals remain Linux-only',
-    (tester) async {
-      await pump(
-        tester,
-        child: AppSettingsPage(ctrl: ctrl, np: np),
-      );
-      await tester.scrollUntilVisible(key('linux-analyzer-fps-setting'), 200);
-      final dropdown = find.descendant(
-        of: key('linux-analyzer-fps-setting'),
-        matching: find.byType(DropdownButton<int>),
-      );
-      expect(tester.widget<DropdownButton<int>>(dropdown).value, 30);
-      await tester.tap(dropdown);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('60 fps').last);
-      await tester.pumpAndSettle();
-      expect(AppSettings.instance.linuxAnalyzerFps, 60);
-      expect(
-        key('test-signals-open'),
-        defaultTargetPlatform == TargetPlatform.linux
-            ? findsOneWidget
-            : findsNothing,
-      );
-      await tester.pumpWidget(const SizedBox());
-    },
-    variant: TargetPlatformVariant({
-      TargetPlatform.linux,
-      TargetPlatform.macOS,
-      TargetPlatform.windows,
-    }),
-  );
+  for (final desktopDesign in [false, true]) {
+    testWidgets(
+      'Desktop frame-rate setting offers 30/60 '
+      '(${desktopDesign ? 'Desktop' : 'Smart'} Design)',
+      (tester) async {
+        await AppSettings.instance.setDesktopDesign(desktopDesign);
+        await pump(
+          tester,
+          child: AppSettingsPage(ctrl: ctrl, np: np),
+        );
+        await tester.scrollUntilVisible(key('linux-analyzer-fps-setting'), 200);
+        final setting = key('linux-analyzer-fps-setting');
+        final desktopDropdown = find.descendant(
+          of: setting,
+          matching: find.byType(DesktopSelection<int>),
+        );
+        final smartDropdown = find.descendant(
+          of: setting,
+          matching: find.byType(DropdownButton<int>),
+        );
+        int? currentFps() => desktopDesign
+            ? tester.widget<DesktopSelection<int>>(desktopDropdown).value
+            : tester.widget<DropdownButton<int>>(smartDropdown).value;
+        expect(desktopDropdown, desktopDesign ? findsOneWidget : findsNothing);
+        expect(smartDropdown, desktopDesign ? findsNothing : findsOneWidget);
+        expect(currentFps(), 30);
+        expect(
+          desktopDesign
+              ? tester
+                    .widget<DesktopSelection<int>>(desktopDropdown)
+                    .items
+                    .map((i) => i.value)
+              : tester
+                    .widget<DropdownButton<int>>(smartDropdown)
+                    .items!
+                    .map((i) => i.value),
+          [30, 60],
+        );
+        for (final fps in [60, 30]) {
+          if (!desktopDesign) {
+            await tester.tap(smartDropdown);
+            await tester.pumpAndSettle();
+          }
+          await tester.tap(find.text('$fps fps').last);
+          await tester.pumpAndSettle();
+          expect(AppSettings.instance.linuxAnalyzerFps, fps);
+          expect(currentFps(), fps);
+          await AppSettings.instance.load(reload: true);
+          expect(AppSettings.instance.linuxAnalyzerFps, fps);
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+      },
+      variant: TargetPlatformVariant({
+        TargetPlatform.linux,
+        TargetPlatform.macOS,
+        TargetPlatform.windows,
+      }),
+    );
+  }
 
   testWidgets(
     'Analyzer window replaces the visible slot in landscape and compact modes and exit restores it',

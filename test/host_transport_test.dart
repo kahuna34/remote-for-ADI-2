@@ -1,6 +1,22 @@
+import 'support/desktop_typography.dart';
+
+import 'dart:math' as math;
+
+import 'package:adi2_remote/analyzer/analyzer_controller.dart';
+import 'package:adi2_remote/app_settings.dart';
+import 'package:adi2_remote/device/offline_defaults.dart';
+import 'package:adi2_remote/ui/theme.dart';
+import 'package:adi2_remote/ui/volume_ring.dart';
+
+import 'dart:convert';
+
+import 'package:adi2_remote/host/host_midi_result.dart';
+
 import 'dart:async';
 
 import 'package:adi2_remote/device/adi2_controller.dart';
+import 'package:adi2_remote/device/backup.dart';
+import 'package:adi2_remote/protocol/adi2_status.dart';
 import 'package:adi2_remote/eq/eq_model.dart';
 import 'package:adi2_remote/media/now_playing.dart';
 import 'package:adi2_remote/host/host_client.dart';
@@ -11,6 +27,7 @@ import 'package:adi2_remote/host/host_discovery.dart';
 import 'package:adi2_remote/protocol/adi2_codec.dart';
 import 'package:adi2_remote/protocol/adi2_params.dart';
 import 'package:adi2_remote/ui/home_page.dart';
+import 'package:adi2_remote/ui/host_device_start_page.dart';
 import 'package:adi2_remote/ui/outputs_page.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -37,6 +54,9 @@ class _Midi implements MidiCommand {
 
 class _Host extends HostClient {
   bool online = false;
+  bool choiceRequired = false;
+  @override
+  bool get needsDeviceSelection => choiceRequired || super.needsDeviceSelection;
   @override
   bool awaitingSilenceTimeout = false;
   bool failConnect = false;
@@ -51,6 +71,7 @@ class _Host extends HostClient {
     if (failConnect) throw StateError('Host antwortet nicht');
     error = null;
     online = true;
+    midiResultsAvailable = true;
     deviceName = nextDeviceName;
     notifyListeners();
   }
@@ -90,7 +111,15 @@ class _Controller extends Adi2Controller {
   final _testDiscovery = _Discovery();
 }
 
+class _CaptureStub extends AnalyzerController {
+  @override
+  Future<void> setHostSource(HostClient? host) async {}
+  @override
+  Future<void> setActiveFor(Object owner, bool active) async {}
+}
+
 void main() {
+  setUpAll(loadDesktopFonts);
   TestWidgetsFlutterBinding.ensureInitialized();
   late _Host host;
   late _Midi midi;
@@ -117,6 +146,32 @@ void main() {
   tearDown(() {
     if (!disposed) controller.dispose();
   });
+
+  for (final width in [360.0, 1440.0]) {
+    testWidgets('home waits for a host device choice at width $width', (
+      tester,
+    ) async {
+      host.choiceRequired = true;
+      host.devices = const [
+        HostDevice(id: 'pro', label: 'ADI-2 Pro ...01'),
+        HostDevice(id: 'dac', label: 'ADI-2 DAC ...02'),
+      ];
+      await controller.connectHost(credentials);
+      final np = NowPlaying();
+      addTearDown(np.dispose);
+      await tester.binding.setSurfaceSize(Size(width, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(MaterialApp(
+        home: HomePage(ctrl: controller, np: np),
+      ));
+      await tester.pump();
+      expect(find.byType(HostDeviceStartPage), findsOneWidget);
+      expect(controller.error, isNull);
+      expect(host.sent, isEmpty);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 
   test('Embedded UI defaults to loopback without direct MIDI access', () async {
     final localHost = _Host();
@@ -251,6 +306,523 @@ void main() {
     disposed = true;
     await tester.pump(const Duration(seconds: 1));
   }
+
+  testWidgets('Round 58: DAC host filter writes hold only their own output', (
+    tester,
+  ) async {
+    host.nextDeviceName = 'ADI-2 DAC';
+    await controller.start();
+    await controller.connectHost(credentials);
+    void filters(int line, int phones, int iem) {
+      host.packets.add(
+        buildSetParams(Adi2Model.dac.id, [
+          Adi2Param(Adi2Addr.line, OutIdx.daFilter, line),
+          Adi2Param(Adi2Addr.ph12, OutIdx.daFilter, phones),
+          Adi2Param(Adi2Addr.ph34, OutIdx.daFilter, iem),
+        ]).single..[5] = Adi2Cmd.paramsToRemote,
+      );
+    }
+
+    filters(0, 0, 0);
+    host.sent.clear();
+    controller.set(Adi2Addr.line, OutIdx.daFilter, 1);
+    expect(host.sent, hasLength(1));
+    expect((parseSysex(host.sent.single) as Adi2ParamsMessage).params, const [
+      Adi2Param(Adi2Addr.line, OutIdx.daFilter, 1),
+    ]);
+    filters(0, 2, 3);
+    expect(controller.outputDaFilterValue(Adi2Addr.line), 1);
+    expect(controller.confirmedValue(Adi2Addr.line, OutIdx.daFilter), 0);
+    expect(controller.outputDaFilterValue(Adi2Addr.ph12), 2);
+    expect(controller.confirmedValue(Adi2Addr.ph12, OutIdx.daFilter), 2);
+    expect(controller.outputDaFilterValue(Adi2Addr.ph34), 3);
+    expect(controller.confirmedValue(Adi2Addr.ph34, OutIdx.daFilter), 3);
+    filters(1, 2, 3);
+    expect(controller.confirmedValue(Adi2Addr.line, OutIdx.daFilter), 1);
+    // The controller measures this hold with DateTime.now(), which pump()
+    // does not advance. Let the real clock expire before the next readback.
+    await tester.runAsync(
+      () => Future<void>.delayed(Adi2Controller.hostOwnWriteHold),
+    );
+    filters(4, 2, 3);
+    expect(controller.outputDaFilterValue(Adi2Addr.line), 4);
+    expect(controller.confirmedValue(Adi2Addr.line, OutIdx.daFilter), 4);
+    await cleanup(tester);
+  });
+
+  testWidgets('Round 48: EX source writes and device readbacks stay distinct', (
+    tester,
+  ) async {
+    await controller.start();
+    await controller.connectHost(credentials);
+    receive(id: Adi2Model.pro4.id);
+    controller.status = Adi2Status(List.filled(13, 0)..[0] = 4);
+    // The device is authoritative even when it reports an unavailable choice.
+    host.packets.add(
+      buildSetParams(Adi2Model.pro4.id, [
+        const Adi2Param(Adi2Addr.line, OutIdx.source, 6),
+      ]).single..[5] = Adi2Cmd.paramsToRemote,
+    );
+    expect(controller.confirmedValue(Adi2Addr.line, OutIdx.source), 6);
+    expect(controller.value(Adi2Addr.line, OutIdx.source), 6);
+    expect(controller.formatOutputSource(Adi2Addr.line), 'ADAT 3/4');
+    expect(controller.formatOutputSource(Adi2Addr.ph12), contains('ADAT 3/4'));
+    expect(controller.resolvedOutputSource(Adi2Addr.line), 'ADAT 3/4');
+    expect(
+      controller.outputSourceDefinition.options,
+      isNot(contains('ADAT 3/4')),
+    );
+    const lineSource = Adi2Addr.line << 8 | OutIdx.source;
+    for (final mode in <int?>[null, 0, 1, 2, 3, 4, 7]) {
+      controller.status = Adi2Status(
+        mode == null
+            ? [4]
+            : (List.filled(13, 0)
+                ..[0] = 4
+                ..[9] = mode),
+      );
+      expect(controller.variant, Adi2Variant.pro4ex);
+      controller.set(Adi2Addr.line, OutIdx.source, 0);
+      host.sent.clear();
+      controller.set(Adi2Addr.line, OutIdx.source, 6);
+      expect(host.sent, isEmpty);
+      expect(controller.value(Adi2Addr.line, OutIdx.source), 0);
+      controller.setMany(const [
+        Adi2Param(Adi2Addr.line, OutIdx.source, 6),
+        Adi2Param(Adi2Addr.ph12, OutIdx.source, 6),
+        Adi2Param(Adi2Addr.ph34, OutIdx.source, 6),
+      ]);
+      final written = host.sent
+          .map(parseSysex)
+          .whereType<Adi2ParamsMessage>()
+          .expand((m) => m.params)
+          .toList();
+      expect(written, hasLength(1));
+      expect(written.single.address, Adi2Addr.ph34);
+      expect(written.single.index, OutIdx.source);
+      expect(written.single.value, 6);
+      expect(controller.value(Adi2Addr.line, OutIdx.source), 0);
+      expect(controller.value(Adi2Addr.ph12, OutIdx.source), isNull);
+      host.sent.clear();
+      expect(
+        await controller.restoreBackup(
+          Adi2Backup(
+            variant: Adi2Variant.pro4ex.name,
+            label: 'ADI-2/4 Pro EX',
+            created: DateTime(2026),
+            values: {lineSource: 6},
+            presets: [],
+            setupNames: {},
+          ),
+        ),
+        0,
+      );
+      expect(host.sent, isEmpty);
+      expect(controller.value(Adi2Addr.line, OutIdx.source), 0);
+    }
+    // In DAC Basic Mode raw 6 means USB 3/4 and must remain writable.
+    controller.status = Adi2Status(
+      List.filled(13, 0)
+        ..[0] = 4
+        ..[9] = 5,
+    );
+    host.sent.clear();
+    controller.set(Adi2Addr.line, OutIdx.source, 6);
+    expect(host.sent, hasLength(1));
+    expect(controller.formatOutputSource(Adi2Addr.line), 'USB 3/4');
+    await cleanup(tester);
+  });
+
+  for (final limited in [false, true]) {
+    testWidgets(
+      'Round 31 host-clamped final tick reaches exact ${limited ? 'limit' : 'max'}',
+      (tester) async {
+        await controller.start();
+        await controller.connectHost(credentials);
+        final max = outputParams(
+          Adi2Variant.pro,
+          phones: false,
+        ).firstWhere((d) => d.index == OutIdx.volume).max;
+        final ceiling = limited ? -125 : max;
+        receive(volume: ceiling - 1);
+        await tester.pump();
+        controller.volGuard.setLimit(Adi2Addr.line, ceiling);
+        host.sent.clear();
+        var clamped = false;
+        final forwarded = <int>[];
+        host.onSend = (bytes) {
+          final message = parseSysex(bytes);
+          if (bytes[5] != Adi2Cmd.paramsToDevice ||
+              message is! Adi2ParamsMessage) {
+            return;
+          }
+          final volume = message.params
+              .where(
+                (p) => p.address == Adi2Addr.line && p.index == OutIdx.volume,
+              )
+              .firstOrNull;
+          if (volume == null) return;
+          final actual = !clamped && volume.value == ceiling
+              ? ceiling - 5
+              : volume.value;
+          if (actual != volume.value) clamped = true;
+          forwarded.add(actual);
+          // Socket delivery occurs after setMany has updated its optimistic value.
+          scheduleMicrotask(
+            () => host.midiResults.add(
+              HostMidiResult.decode({
+                'requested': base64Encode(bytes),
+                'sent': base64Encode(
+                  buildSetParams(0x72, [
+                    Adi2Param(Adi2Addr.line, OutIdx.volume, actual),
+                  ]).single,
+                ),
+              }),
+            ),
+          );
+        };
+        controller.setVolume(Adi2Addr.line, limited ? max : max + 1);
+        for (var tick = 0; tick < 50; tick++) {
+          await tester.pump(const Duration(milliseconds: 50));
+          if (clamped && !controller.volumeWritePending(Adi2Addr.line)) break;
+        }
+        expect(clamped, isTrue);
+        expect(forwarded.last, ceiling);
+        expect(forwarded, everyElement(lessThanOrEqualTo(ceiling)));
+        expect(controller.value(Adi2Addr.line, OutIdx.volume), ceiling);
+        expect(controller.volGuard.isIdle, isTrue);
+        // A transport acknowledgement must not fake a device readback.
+        expect(
+          controller.confirmedValue(Adi2Addr.line, OutIdx.volume),
+          ceiling - 1,
+        );
+        // A delayed older reply still cannot undo the completed write.
+        receive(volume: ceiling - 5);
+        expect(controller.value(Adi2Addr.line, OutIdx.volume), ceiling);
+        expect(
+          controller.confirmedValue(Adi2Addr.line, OutIdx.volume),
+          ceiling - 1,
+        );
+        // An exact device echo can confirm it even during the echo hold.
+        receive(volume: ceiling);
+        expect(
+          controller.confirmedValue(Adi2Addr.line, OutIdx.volume),
+          ceiling,
+        );
+        await tester.pump(const Duration(milliseconds: 650));
+        receive(volume: ceiling);
+        expect(controller.value(Adi2Addr.line, OutIdx.volume), ceiling);
+        expect(
+          controller.confirmedValue(Adi2Addr.line, OutIdx.volume),
+          ceiling,
+        );
+        await cleanup(tester);
+      },
+    );
+  }
+
+  for (final desktop in [false, true]) {
+    for (final limited in [false, true]) {
+      testWidgets(
+        'Round 34 fast ${desktop ? 'fader' : 'app ring'} drag finishes at ${limited ? 'limit' : '+6 dB'} through real volume ramp and host writes',
+        (tester) async {
+          await AppSettings.instance.load();
+          await controller.start();
+          await controller.connectHost(credentials);
+          final defaults = offlineDefaults(Adi2Variant.pro);
+          for (final packet in buildSetParams(0x72, [
+            for (final e in defaults.entries)
+              Adi2Param(e.key >> 8, e.key & 255, e.value),
+            const Adi2Param(Adi2Addr.device, 8, 1),
+            for (final a in [Adi2Addr.line, Adi2Addr.ph12, Adi2Addr.ph34])
+              Adi2Param(a, OutIdx.volume, -100),
+          ])) {
+            host.packets.add(packet..[5] = Adi2Cmd.paramsToRemote);
+          }
+          await tester.pump();
+          const a = Adi2Addr.line;
+          final ceiling = limited ? -25 : 60;
+          controller.volGuard.setLimit(a, ceiling);
+          controller.selectedOutput = a;
+          var deviceVolume = controller.value(a, OutIdx.volume)!;
+          // A real host polls the device even during a ramp. MIDI results
+          // acknowledge writes; they are not device packets and do not keep
+          // the controller's device watchdog alive. Without these readbacks,
+          // a slow test run enters waitingForDevice and ignores the final ACK.
+          final devicePoll = Timer.periodic(
+            const Duration(milliseconds: 200),
+            (_) => receive(volume: deviceVolume),
+          );
+          addTearDown(devicePoll.cancel);
+          final analyzer = _CaptureStub();
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = desktop
+              ? const Size(1440, 900)
+              : const Size(430, 900);
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: buildTheme(),
+              home: Scaffold(
+                body: OutputsPage(
+                  ctrl: controller,
+                  desktopAnalyzer: desktop ? analyzer : null,
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          // The app defaults to Phones 3/4; choose Line explicitly.
+          if (!desktop) {
+            await tester.tap(find.text(tr('Line Out')).first);
+            await tester.pumpAndSettle();
+          }
+          host.sent.clear();
+          final acknowledgedVolumes = <int>[];
+          host.onSend = (bytes) {
+            if (bytes[5] != Adi2Cmd.paramsToDevice) return;
+            final result = HostMidiResult.decode({
+              'requested': base64Encode(bytes),
+              'sent': base64Encode(bytes),
+            });
+            final volume = result.sent
+                .where((p) => p.address == a && p.index == OutIdx.volume)
+                .firstOrNull;
+            if (volume != null) deviceVolume = volume.value;
+            scheduleMicrotask(() {
+              host.midiResults.add(result);
+              if (volume != null) acknowledgedVolumes.add(volume.value);
+            });
+          };
+          if (desktop) {
+            await tester.drag(
+              find.byKey(const ValueKey('desktop-volume-slider-$a')),
+              const Offset(0, -1500),
+            );
+          } else {
+            final rect = tester.getRect(
+              find
+                  .descendant(
+                    of: find.byType(VolumeRing),
+                    matching: find.byType(CustomPaint),
+                  )
+                  .first,
+            );
+            final center =
+                rect.topLeft + Offset(rect.width / 2, rect.width / 2);
+            final radius = rect.width * .38;
+            Offset point(double angle) =>
+                center +
+                Offset(
+                  math.cos(angle * math.pi / 180) * radius,
+                  math.sin(angle * math.pi / 180) * radius,
+                );
+            final gesture = await tester.startGesture(point(270));
+            await gesture.moveTo(point(300));
+            await gesture.moveTo(point(330));
+            await gesture.moveTo(point(360));
+            await gesture.up();
+          }
+          await tester.pump();
+          // The drag target exceeds the first tick by much more than 1 dB.
+          // Release used to cancel this ramp and display a confirmation popup.
+          expect(controller.volumeTarget(a), ceiling);
+          expect(find.text(tr('Anhebung angehalten')), findsNothing);
+          for (var tick = 0; tick < 200; tick++) {
+            await tester.pump(const Duration(milliseconds: 50));
+            expect(controller.state, ConnState.connected);
+            if (!controller.volumeWritePending(a)) break;
+          }
+          final writes = host.sent
+              .where((bytes) => bytes[5] == Adi2Cmd.paramsToDevice)
+              .map(parseSysex)
+              .whereType<Adi2ParamsMessage>()
+              .expand((m) => m.params)
+              .where((p) => p.address == a && p.index == OutIdx.volume)
+              .map((p) => p.value)
+              .toList();
+          expect(writes, isNotEmpty);
+          expect(writes.last, ceiling);
+          expect(writes, everyElement(lessThanOrEqualTo(ceiling)));
+          expect(acknowledgedVolumes, writes);
+          expect(controller.value(a, OutIdx.volume), ceiling);
+          expect(controller.volGuard.isIdle, isTrue);
+          expect(controller.volumeWritePending(a), isFalse);
+          devicePoll.cancel();
+          // Round 38: the final ACK is followed by a crossed full reply and
+          // a status-pause reply, both later than the former 600 ms hold.
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 750)),
+          );
+          await tester.pump();
+          receive(volume: ceiling - 5);
+          expect(controller.value(a, OutIdx.volume), ceiling);
+          receive(volume: ceiling);
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 650)),
+          );
+          await tester.pump();
+          receive(volume: ceiling - 1);
+          expect(controller.value(a, OutIdx.volume), ceiling);
+          receive(volume: ceiling);
+          await tester.pump();
+          expect(controller.confirmedValue(a, OutIdx.volume), ceiling);
+          if (desktop) {
+            expect(
+              tester
+                  .widget<Slider>(
+                    find.byKey(const ValueKey('desktop-volume-slider-$a')),
+                  )
+                  .value,
+              ceiling.toDouble(),
+            );
+          } else {
+            expect(
+              tester.widget<VolumeRing>(find.byType(VolumeRing)).actualDb,
+              ceiling / 10,
+            );
+          }
+          expect(tester.takeException(), isNull);
+          await tester.pumpWidget(const SizedBox());
+          analyzer.dispose();
+          await cleanup(tester);
+        },
+        variant: TargetPlatformVariant.only(
+          desktop ? TargetPlatform.macOS : TargetPlatform.android,
+        ),
+      );
+    }
+  }
+
+  testWidgets('Final host volume stays pending until its transport ACK', (
+    tester,
+  ) async {
+    await controller.start();
+    await controller.connectHost(credentials);
+    receive(volume: 59);
+    host.sent.clear();
+    controller.setVolume(Adi2Addr.line, 60);
+    await tester.pump(const Duration(milliseconds: 100));
+    final write = host.sent.singleWhere(
+      (bytes) => bytes[5] == Adi2Cmd.paramsToDevice,
+    );
+    expect(controller.value(Adi2Addr.line, OutIdx.volume), 60);
+    expect(controller.volGuard.isIdle, isTrue);
+    expect(controller.volumeWritePending(Adi2Addr.line), isTrue);
+    // Neither finishing the ramp nor a device echo replaces the host ACK.
+    expect(controller.confirmedValue(Adi2Addr.line, OutIdx.volume), 59);
+    receive(volume: 60);
+    expect(controller.confirmedValue(Adi2Addr.line, OutIdx.volume), 60);
+    expect(controller.volumeWritePending(Adi2Addr.line), isTrue);
+    host.midiResults.add(
+      HostMidiResult.decode({
+        'requested': base64Encode(write),
+        'sent': base64Encode(write),
+      }),
+    );
+    expect(controller.volumeWritePending(Adi2Addr.line), isFalse);
+    expect(controller.state, ConnState.connected);
+    await cleanup(tester);
+  });
+
+  testWidgets(
+    'Round 38 crossed final readbacks never confirm an ACK or undo +6 dB',
+    (tester) async {
+      await controller.start();
+      await controller.connectHost(credentials);
+      receive(volume: 59);
+      controller.setVolume(Adi2Addr.line, 60);
+      await tester.pump(const Duration(milliseconds: 100));
+      final write = host.sent.lastWhere((b) => b[5] == Adi2Cmd.paramsToDevice);
+      host.midiResults.add(
+        HostMidiResult.decode({
+          'requested': base64Encode(write),
+          'sent': base64Encode(write),
+        }),
+      );
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 1300)),
+      );
+      await tester.pump();
+      receive(volume: 59);
+      expect(controller.value(Adi2Addr.line, OutIdx.volume), 60);
+      expect(controller.confirmedValue(Adi2Addr.line, OutIdx.volume), 59);
+      receive(volume: 60);
+      expect(controller.confirmedValue(Adi2Addr.line, OutIdx.volume), 60);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 650)),
+      );
+      await tester.pump();
+      receive(
+        volume: 58,
+      ); // Even after the exact echo, an older poll can cross it.
+      expect(controller.value(Adi2Addr.line, OutIdx.volume), 60);
+      expect(controller.confirmedValue(Adi2Addr.line, OutIdx.volume), 60);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 1300)),
+      );
+      await tester.pump();
+      receive(
+        volume: 20,
+      ); // External device changes still become authoritative.
+      expect(controller.value(Adi2Addr.line, OutIdx.volume), 20);
+      expect(controller.confirmedValue(Adi2Addr.line, OutIdx.volume), 20);
+      expect(controller.volGuard.isIdle, isTrue);
+      await cleanup(tester);
+    },
+  );
+
+  testWidgets('Round 31 older hosts do not retain unacknowledgeable targets', (
+    tester,
+  ) async {
+    await controller.start();
+    await controller.connectHost(credentials);
+    host.midiResultsAvailable = false;
+    receive(volume: -1);
+    controller.setVolume(Adi2Addr.line, 0);
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(controller.volumeWritePending(Adi2Addr.line), isFalse);
+    expect(controller.value(Adi2Addr.line, OutIdx.volume), 0);
+    await cleanup(tester);
+  });
+
+  testWidgets(
+    'Round 31 cancelled/rejected host increases never resume from a late acknowledgement',
+    (tester) async {
+      await controller.start();
+      await controller.connectHost(credentials);
+      receive(volume: -1);
+      controller.setVolume(Adi2Addr.line, 0);
+      await tester.pump(const Duration(milliseconds: 100));
+      final message = host.sent
+          .where((bytes) => bytes[5] == Adi2Cmd.paramsToDevice)
+          .map(parseSysex)
+          .whereType<Adi2ParamsMessage>()
+          .last;
+      final requested = message.params
+          .where((p) => p.index == OutIdx.volume)
+          .toList();
+      controller.stopVolumeRamp(Adi2Addr.line);
+      host.midiResults.add(
+        HostMidiResult(requested, [
+          const Adi2Param(Adi2Addr.line, OutIdx.volume, -5),
+        ]),
+      );
+      expect(controller.volumeWritePending(Adi2Addr.line), isFalse);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(controller.volGuard.isIdle, isTrue);
+      controller.setVolume(Adi2Addr.line, 0);
+      await tester.pump(const Duration(milliseconds: 100));
+      final last = host.sent
+          .where((bytes) => bytes[5] == Adi2Cmd.paramsToDevice)
+          .map(parseSysex)
+          .whereType<Adi2ParamsMessage>()
+          .last;
+      host.midiResults.add(HostMidiResult(last.params, const []));
+      expect(controller.volumeWritePending(Adi2Addr.line), isFalse);
+      await cleanup(tester);
+    },
+  );
 
   testWidgets('Ohne Neuverbindung endet die Anzeige nach genau zehn Sekunden', (
     tester,

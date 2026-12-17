@@ -1,6 +1,7 @@
 import 'package:adi2_remote/app_settings.dart';
 import 'package:adi2_remote/analyzer/header_content.dart';
 import 'package:adi2_remote/device/adi2_controller.dart';
+import 'package:adi2_remote/device/backup.dart';
 import 'package:adi2_remote/device/offline_defaults.dart';
 import 'package:adi2_remote/eq/eq_model.dart';
 import 'package:adi2_remote/easy/easy_layout.dart';
@@ -46,6 +47,12 @@ class _Controller extends Adi2Controller {
   @override
   final Adi2Variant variant;
   final Map<int, int> values;
+  // Layout tests start with a complete cache instead of a pending MIDI read.
+  @override
+  final List<EqPresetData> eqPresets = [
+    for (var n = 0; n < 20; n++)
+      EqPresetData(number: n, name: '', empty: true, dual: false),
+  ];
   bool hostMode = false;
   @override
   bool get viaHost => hostMode;
@@ -737,6 +744,22 @@ void main() {
     for (final label in ['Eingang', 'Gerät', 'Setups', 'Status']) {
       await tester.tap(railLabel(label));
       await tester.pumpAndSettle();
+      // Setups also loads files. Fake frame time alone leaves the page busy
+      // and its columns behind AbsorbPointer while that IO is still pending.
+      final busy = find.byWidgetPredicate(
+        (w) => w is AbsorbPointer && w.absorbing,
+      );
+      for (
+        var attempt = 0;
+        attempt < 100 && busy.evaluate().isNotEmpty;
+        attempt++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pumpAndSettle();
+      }
+      expect(busy, findsNothing, reason: '$label must finish loading');
       expect(find.byKey(const ValueKey('tablet-page-columns')), findsOneWidget);
       final lists = find.byType(ListView);
       expect(lists, findsNWidgets(2));
@@ -744,8 +767,20 @@ void main() {
       final right = tester.getRect(lists.last);
       expect(left.right, lessThanOrEqualTo(right.left));
       for (final list in [lists.first, lists.last]) {
+        expect(list.hitTestable(), findsOneWidget, reason: label);
+        final position = tester
+            .state<ScrollableState>(
+              find
+                  .descendant(of: list, matching: find.byType(Scrollable))
+                  .first,
+            )
+            .position;
+        final before = position.pixels;
         await tester.drag(list, const Offset(0, -2000));
         await tester.pumpAndSettle();
+        if (position.maxScrollExtent > before) {
+          expect(position.pixels, greaterThan(before), reason: label);
+        }
         expect(tester.takeException(), isNull, reason: label);
       }
     }

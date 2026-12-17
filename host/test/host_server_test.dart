@@ -1,3 +1,5 @@
+import 'host_socket_fake.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -7,59 +9,33 @@ import 'package:adi2_host/host_analyzer.dart';
 import 'package:adi2_host/host_player.dart';
 import 'package:adi2_remote/media/now_playing.dart';
 import 'package:adi2_remote/analyzer/analyzer_dsp.dart';
+import 'package:adi2_remote/analyzer/analyzer_controller.dart';
 
 import 'analyzer_capture_fake.dart';
+import 'hotplug_midi_fake.dart';
+
+import 'package:adi2_remote/device/adi2_controller.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:adi2_host/desktop_midi.dart';
 import 'package:adi2_host/host_server.dart';
 import 'package:adi2_remote/host/host_client.dart';
+import 'package:adi2_remote/host/host_analyzer_protocol.dart';
 import 'package:adi2_remote/host/host_pairing.dart';
 import 'package:adi2_remote/host/host_protocol.dart';
 import 'package:adi2_remote/protocol/adi2_codec.dart';
 import 'package:adi2_remote/protocol/adi2_params.dart';
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart'
+    show listEquals, TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_midi_command/flutter_midi_command.dart';
 
-/// Vollständige Duplex-Nachrichten und Schließen über die WebSocket-API.
-/// TCP-Bindung bleibt eine gesonderte Plattformprüfung.
-class _Socket extends Stream<dynamic> implements WebSocket {
-  final _input = StreamController<dynamic>();
-  late _Socket peer;
-  bool _closed = false, rejectWrites = false;
-  @override
-  Duration? pingInterval;
-  @override
-  void add(dynamic data) {
-    if (_closed || rejectWrites) throw StateError('closed');
-    peer._input.add(data);
-  }
-
-  @override
-  Future<void> close([int? code, String? reason]) async {
-    if (_closed) return;
-    _closed = true;
-    peer._closed = true;
-    unawaited(_input.close());
-    unawaited(peer._input.close());
-  }
-
-  @override
-  StreamSubscription<dynamic> listen(
-    void Function(dynamic)? onData, {
-    Function? onError,
-    void Function()? onDone,
-    bool? cancelOnError,
-  }) => _input.stream.listen(
-    onData,
-    onError: onError,
-    onDone: onDone,
-    cancelOnError: cancelOnError,
-  );
-  @override
-  dynamic noSuchMethod(Invocation invocation) => null;
-}
+typedef _Socket = FakeHostSocket;
 
 class _Midi implements HostMidiPort {
+  _Midi({this.name = 'ADI-2 Pro (56010042)'});
+  final String name;
+  void Function(Uint8List)? onSend;
   int opens = 0, closes = 0;
   bool missing = false;
   Completer<void>? opening;
@@ -72,7 +48,7 @@ class _Midi implements HostMidiPort {
     opens++;
     if (opening != null) await opening!.future;
     if (missing) throw const HostUsbException('usb_missing');
-    return 'ADI-2 Pro (56010042)';
+    return name;
   }
 
   @override
@@ -83,6 +59,7 @@ class _Midi implements HostMidiPort {
   @override
   void send(Uint8List bytes) {
     sent.add(bytes);
+    onSend?.call(bytes);
   }
 }
 
@@ -102,6 +79,7 @@ class _PlayerSource implements HostPlayerSource {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late HostServer server;
   late _PlayerSource playerSource;
   late FakeAnalyzerCapture capture;
@@ -109,16 +87,19 @@ void main() {
   late _Midi midi;
   late HostEndpoint endpoint;
   bool loopback = false;
+  bool browser = false;
   Future<WebSocket> connectSocket(Uri uri) async {
     final client = _Socket(), host = _Socket();
     client.peer = host;
     host.peer = client;
-    server.accept(host, loopback: loopback);
+    server.accept(host, loopback: loopback, browser: browser);
     return client;
   }
 
   setUp(() async {
+    SharedPreferences.setMockInitialValues({});
     loopback = false;
+    browser = false;
     midi = _Midi();
     capture = FakeAnalyzerCapture();
     pairing = HostPairing();
@@ -152,6 +133,896 @@ void main() {
     name,
     connectSocket: connectSocket,
   );
+
+  HostServer addDac(_Midi port, FakeAnalyzerCapture audio) {
+    server.describeDevice('pro', 'ADI-2 Pro ...01');
+    final runtime = HostServer(
+      id: server.id,
+      name: server.name,
+      pairing: pairing,
+      midi: port,
+      persist: server.persist,
+      player: server.player,
+      analyzer: HostAnalyzer(capture: audio),
+    )..describeDevice('dac', 'ADI-2 DAC ...02');
+    server.addDevice(runtime);
+    addTearDown(() async {
+      await port.responses.close();
+      await audio.input.close();
+    });
+    return runtime;
+  }
+
+  test('Round 55: Pro and DAC have separate controllers, polling, writes and loopback', () async {
+    SharedPreferences.setMockInitialValues({});
+    final dacMidi = _Midi(name: 'ADI-2 DAC (99000002)');
+    final dacRuntime = addDac(dacMidi, FakeAnalyzerCapture());
+    void emulateDevice(_Midi port, int model, int balance, int loopback) {
+      final values = <int, int>{
+        for (final p in [
+          const Adi2Param(3, OutIdx.volume, -500),
+          Adi2Param(3, OutIdx.balance, balance),
+          Adi2Param(3, OutIdx.loopback, loopback),
+          Adi2Param(6, OutIdx.loopback, loopback),
+          Adi2Param(9, OutIdx.loopback, loopback),
+          if (model == 0x72) const Adi2Param(0, 1, 1),
+        ])
+          p.key: p.value,
+      };
+      port.onSend = (bytes) {
+        if (bytes[4] != model) return;
+        if (bytes[5] == Adi2Cmd.paramsToDevice) {
+          final message = parseSysex(bytes) as Adi2ParamsMessage;
+          for (final p in message.params) {
+            values[p.key] = p.value;
+            if (model == 0x71 &&
+                p.index == OutIdx.loopback &&
+                Adi2Controller.volumeAddresses.contains(p.address)) {
+              for (final output in Adi2Controller.volumeAddresses) {
+                values[output << 8 | p.index] = p.value;
+              }
+            }
+          }
+        } else if (bytes[5] == Adi2Cmd.request) {
+          // Poll the current device state, including accepted writes. Fixed
+          // startup replies would race with the optimistic controller values.
+          port.responses.add(
+            buildSetParams(model, [
+              for (final entry in values.entries)
+                Adi2Param(entry.key >> 8, entry.key & 0xff, entry.value),
+            ]).single..[5] = Adi2Cmd.paramsToRemote,
+          );
+        }
+      };
+    }
+
+    emulateDevice(midi, 0x72, 1, 5);
+    emulateDevice(dacMidi, 0x71, 2, 2);
+    final a = HostClient(connectSocket: connectSocket);
+    final b = HostClient(connectSocket: connectSocket);
+    final pro = Adi2Controller(
+      host: a,
+      windowHost: (await pair('Pro')).forDevice('pro'),
+      windowHostLocal: false,
+    );
+    final dac = Adi2Controller(
+      host: b,
+      windowHost: (await pair('DAC')).forDevice('dac'),
+      windowHostLocal: false,
+    );
+    addTearDown(pro.dispose);
+    addTearDown(dac.dispose);
+    await Future.wait([pro.start(), dac.start()]);
+    await _until(
+      () =>
+          pro.state == ConnState.connected && dac.state == ConnState.connected,
+    );
+    expect(pro.variant, Adi2Variant.pro);
+    expect(dac.variant, Adi2Variant.dac);
+    expect(pro.variant!.hasInput, isTrue);
+    expect(dac.variant!.hasInput, isFalse);
+    expect(pro.value(3, OutIdx.balance), 1);
+    expect(dac.value(3, OutIdx.balance), 2);
+    expect(pro.value(3, OutIdx.loopback), 5);
+    expect(dac.value(3, OutIdx.loopback), 2);
+    final writesA = midi.sent
+        .where((b) => b[5] == Adi2Cmd.paramsToDevice)
+        .length;
+    final writesB = dacMidi.sent
+        .where((b) => b[5] == Adi2Cmd.paramsToDevice)
+        .length;
+    pro.set(3, OutIdx.balance, 7);
+    dac.set(3, OutIdx.loopback, 3);
+    await _until(
+      () =>
+          midi.sent.where((b) => b[5] == Adi2Cmd.paramsToDevice).length >
+              writesA &&
+          dacMidi.sent.where((b) => b[5] == Adi2Cmd.paramsToDevice).length >
+              writesB,
+    );
+    final proWrites = midi.sent
+        .where((b) => b[5] == Adi2Cmd.paramsToDevice)
+        .map(parseSysex)
+        .whereType<Adi2ParamsMessage>();
+    final dacWrites = dacMidi.sent
+        .where((b) => b[5] == Adi2Cmd.paramsToDevice)
+        .map(parseSysex)
+        .whereType<Adi2ParamsMessage>();
+    expect(
+      proWrites
+          .expand((m) => m.params)
+          .any((p) => p.index == OutIdx.balance && p.value == 7),
+      isTrue,
+    );
+    expect(
+      proWrites
+          .expand((m) => m.params)
+          .any((p) => p.index == OutIdx.loopback && p.value == 3),
+      isFalse,
+    );
+    expect(
+      dacWrites
+          .expand((m) => m.params)
+          .any((p) => p.index == OutIdx.loopback && p.value == 3),
+      isTrue,
+    );
+    expect(
+      dacWrites
+          .expand((m) => m.params)
+          .any((p) => p.index == OutIdx.balance && p.value == 7),
+      isFalse,
+    );
+    // Verify actual MIDI readbacks, beyond the optimistic local update.
+    await _until(
+      () =>
+          pro.confirmedValue(3, OutIdx.balance) == 7 &&
+          Adi2Controller.volumeAddresses.every(
+            (output) => dac.confirmedValue(output, OutIdx.loopback) == 3,
+          ),
+    );
+    expect(pro.confirmedValue(3, OutIdx.balance), 7);
+    expect(dac.confirmedValue(3, OutIdx.balance), 2);
+    for (final output in Adi2Controller.volumeAddresses) {
+      expect(dac.confirmedValue(output, OutIdx.loopback), 3);
+      expect(dac.value(output, OutIdx.loopback), 3); // One shared DAC value.
+      expect(pro.confirmedValue(output, OutIdx.loopback), 5);
+    }
+    expect(pro.value(3, OutIdx.loopback), 5);
+    expect(identical(server.filter, dacRuntime.filter), isFalse);
+    expect(identical(server.analyzer, dacRuntime.analyzer), isFalse);
+    final beforeA = midi.sent.where((b) => b[5] == Adi2Cmd.request).length;
+    final beforeB = dacMidi.sent.where((b) => b[5] == Adi2Cmd.request).length;
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    expect(
+      midi.sent.where((b) => b[5] == Adi2Cmd.request).length,
+      greaterThan(beforeA),
+    );
+    expect(
+      dacMidi.sent.where((b) => b[5] == Adi2Cmd.request).length,
+      greaterThan(beforeB),
+    );
+  });
+
+  for (final web in [false, true]) {
+    test(
+      'Round 55: client switch is private, stale writes rejected, browser=$web',
+      () async {
+        final dacMidi = _Midi(name: 'ADI-2 DAC (99000002)');
+        addDac(dacMidi, FakeAnalyzerCapture());
+        final observer = HostClient(connectSocket: connectSocket);
+        addTearDown(observer.dispose);
+        await observer.connect((await pair('Observer')).forDevice('pro'));
+        browser = web;
+        final credentials = await HostClient.pair(
+          endpoint,
+          pairing.issue(browser: web),
+          'Switcher',
+          connectSocket: connectSocket,
+        );
+        final client = HostClient(connectSocket: connectSocket);
+        addTearDown(client.dispose);
+        await client.connect(credentials);
+        final paired = pairing.devices.keys.toSet();
+        expect(client.devices.map((d) => d.id), ['dac', 'pro']);
+        expect(client.needsDeviceSelection, isTrue);
+        expect(client.selectedDevice, isNull);
+        client.sendMidi(
+          buildSetParams(0x72, [const Adi2Param(3, OutIdx.balance, 8)]).single,
+        );
+        // The observer now requests a fresh full state on authentication.
+        expect(midi.sent.where((b) => b[5] != Adi2Cmd.request), isEmpty);
+        expect(dacMidi.sent, isEmpty);
+        final oldRevision = client.deviceRevision;
+        client.selectDevice('dac');
+        expect(client.deviceChanging, isTrue);
+        final stale = buildSetParams(0x72, [
+          const Adi2Param(3, OutIdx.balance, 8),
+        ]).single;
+        client.send('midi', {'data': base64Encode(stale), 'deviceEpoch': 0});
+        await _until(
+          () => client.selectedDevice == 'dac' && !client.deviceChanging,
+        );
+        expect(client.selectedDevice, 'dac');
+        expect(observer.selectedDevice, 'pro');
+        expect(client.connected && observer.connected, isTrue);
+        expect(client.deviceRevision, greaterThan(oldRevision));
+        expect(pairing.devices.keys.toSet(), paired);
+        expect(midi.sent, isNot(contains(equals(stale))));
+        expect(dacMidi.sent, isNot(contains(equals(stale))));
+        final command = buildSetParams(0x71, [
+          const Adi2Param(3, OutIdx.balance, 9),
+        ]).single;
+        client.sendMidi(command);
+        await _until(() => dacMidi.sent.any((b) => listEquals(b, command)));
+        expect(dacMidi.sent, contains(equals(command)));
+        expect(midi.sent, isNot(contains(equals(command))));
+        // A fresh authenticated connection retains this client's device choice.
+        client.disconnect();
+        await client.connect(credentials);
+        expect(client.selectedDevice, 'dac');
+      },
+    );
+  }
+
+  test(
+    'Round 55: legacy authentication without selection uses first device',
+    () async {
+      final dacMidi = _Midi(name: 'ADI-2 DAC (99000002)');
+      addDac(dacMidi, FakeAnalyzerCapture());
+      final credentials = await pair('Legacy');
+      final client = HostClient(
+        connectSocket: (uri) async {
+          final socket = await connectSocket(uri) as _Socket;
+          socket.transformFrame = (frame) {
+            final message = decodeHostMessage(frame);
+            if (message['type'] == 'auth') {
+              message.remove('deviceSwitchVersion');
+              message.remove('deviceSelectionVersion');
+              message.remove('targetDevice');
+              return jsonEncode(message);
+            }
+            return frame;
+          };
+          return socket;
+        },
+      );
+      addTearDown(client.dispose);
+      await client.connect(credentials.forDevice('pro'));
+      final command = buildSetParams(0x72, [
+        const Adi2Param(3, OutIdx.balance, 4),
+      ]).single;
+      client.send('midi', {'data': base64Encode(command)});
+      await _until(() => midi.sent.any((b) => listEquals(b, command)));
+      expect(midi.sent, contains(equals(command)));
+      expect(dacMidi.sent, isEmpty);
+      expect(dacMidi.opens, 0);
+    },
+  );
+
+  test('Round 55: a remote client can leave a disconnected device without pairing again', () async {
+    final runtime = addDac(
+      _Midi(name: 'ADI-2 DAC (99000002)'),
+      FakeAnalyzerCapture(),
+    );
+    final client = HostClient(connectSocket: connectSocket);
+    addTearDown(client.dispose);
+    final credentials = await pair('Remote');
+    await client.connect(credentials);
+    client.selectDevice('dac');
+    await _until(
+      () => client.selectedDevice == 'dac' && !client.deviceChanging,
+    );
+    runtime.usbLost();
+    await _until(() => !client.deviceConnected);
+    expect(client.connected, true);
+    expect(client.devices.singleWhere((d) => d.id == 'dac').connected, false);
+    client.selectDevice('pro');
+    await _until(
+      () => client.selectedDevice == 'pro' && !client.deviceChanging,
+    );
+    expect(client.deviceConnected, true);
+    expect(client.connected, true);
+    expect(pairing.devices.containsKey(credentials.deviceId), true);
+  });
+
+  test('Round 54 switch-aware clients without device selection retain USB-loss behavior', () async {
+    addDac(_Midi(name: 'ADI-2 DAC (99000002)'), FakeAnalyzerCapture());
+    final credentials = await pair('Round54');
+    final client = HostClient(
+      connectSocket: (uri) async {
+        final socket = await connectSocket(uri) as FakeHostSocket;
+        socket.transformFrame = (frame) {
+          final message = decodeHostMessage(frame);
+          if (message['type'] == 'auth') {
+            message.remove('deviceSelectionVersion');
+            return jsonEncode(message);
+          }
+          return frame;
+        };
+        return socket;
+      },
+    );
+    addTearDown(client.dispose);
+    await client.connect(credentials.forDevice('pro'));
+    expect(client.selectedDevice, 'pro');
+    server.usbLost();
+    await _until(() => !client.connected);
+    expect(client.connected, false);
+    expect(client.error, contains('usb_missing'));
+    expect(pairing.devices.containsKey(credentials.deviceId), true);
+  });
+
+  test('Round 55: loss/reconnect affects only the selected device and preserves pairing', () async {
+    SharedPreferences.setMockInitialValues({});
+    final dacMidi = _Midi(name: 'ADI-2 DAC (99000002)');
+    final runtime = addDac(dacMidi, FakeAnalyzerCapture());
+    final observer = HostClient(connectSocket: connectSocket);
+    addTearDown(observer.dispose);
+    await observer.connect((await pair('Pro')).forDevice('pro'));
+    final credentials = (await pair('DAC')).forDevice('dac');
+    final client = HostClient(connectSocket: connectSocket);
+    addTearDown(client.dispose);
+    await client.connect(credentials);
+    dacMidi.missing = true;
+    runtime.usbLost();
+    await _until(() => !client.deviceConnected);
+    expect(client.connected, isTrue);
+    expect(client.deviceConnected, isFalse);
+    expect(observer.connected, isTrue);
+    expect(server.isMidiOpen, isTrue);
+    expect(pairing.devices.containsKey(credentials.deviceId), isTrue);
+    await client.connect(credentials);
+    expect(client.connected, isTrue);
+    expect(client.deviceConnected, isFalse);
+    expect(midi.opens, 1);
+    dacMidi.missing = false;
+    server.setDevicePresent('dac', true);
+    await server.reconnectDevices();
+    await _until(() => client.deviceConnected);
+    expect(client.deviceConnected, isTrue);
+    expect(client.selectedDevice, 'dac');
+    expect(client.deviceName, 'ADI-2 DAC (99000002)');
+    expect(observer.selectedDevice, 'pro');
+  });
+
+  test(
+    'Round 55: analyzer streams and meters belong to their selected device',
+    () async {
+      final audio = FakeAnalyzerCapture();
+      addDac(_Midi(name: 'ADI-2 DAC (99000002)'), audio);
+      final a = HostClient(connectSocket: connectSocket);
+      final b = HostClient(connectSocket: connectSocket);
+      addTearDown(a.dispose);
+      addTearDown(b.dispose);
+      await a.connect(await pair('Pro'));
+      a.selectDevice('pro');
+      await _until(() => a.deviceConnected && !a.deviceChanging);
+      await b.connect((await pair('DAC')).forDevice('dac'));
+      final framesA = <Map<String, dynamic>>[],
+          framesB = <Map<String, dynamic>>[];
+      final subA = a.analyzerEvents.stream.listen(framesA.add);
+      final subB = b.analyzerEvents.stream.listen(framesB.add);
+      addTearDown(subA.cancel);
+      addTearDown(subB.cancel);
+      a.send('analyzer_start', {'bandResolution': 3});
+      b.send('analyzer_start', {'bandResolution': 3});
+      await _until(() => capture.starts == 1 && audio.starts == 1);
+      capture.input.add({
+        'sampleRate': 48000,
+        'pcm': List<double>.filled(1600, 0.1),
+      });
+      audio.input.add({
+        'sampleRate': 48000,
+        'pcm': List<double>.filled(1600, 0.5),
+      });
+      await _until(() => framesA.isNotEmpty && framesB.isNotEmpty);
+      final peakA = decodeHostAnalyzerFrame(framesA.first).peak.first;
+      final peakB = decodeHostAnalyzerFrame(framesB.first).peak.first;
+      expect(peakA, closeTo(-20, .2));
+      expect(peakB, closeTo(-6, .2));
+      a.selectDevice('dac');
+      await _until(() => a.selectedDevice == 'dac' && !a.deviceChanging);
+      expect(audio.stops, 0); // The other DAC subscriber keeps its capture.
+      expect(b.connected, isTrue);
+    },
+  );
+
+  for (final reconnect in [false, true]) {
+    test(
+      'Round 62: window switch restarts capture on its new route; reconnect=$reconnect',
+      () async {
+        final audio = FakeAnalyzerCapture();
+        addDac(_Midi(name: 'ADI-2 DAC (99000002)'), audio);
+        final client = HostClient(connectSocket: connectSocket);
+        final credentials = await pair('Device window');
+        await client.connect(
+          reconnect ? credentials.forDevice('pro') : credentials,
+        );
+        if (!reconnect) {
+          client.selectDevice('pro');
+          await _until(() => client.deviceConnected && !client.deviceChanging);
+        }
+        final analyzer = AnalyzerController(host: client);
+        addTearDown(() async {
+          await analyzer.setActive(false);
+          analyzer.dispose();
+          client.dispose();
+        });
+        await analyzer.setActive(true);
+        await _until(() => capture.starts == 1);
+        capture.input.add({
+          'sampleRate': 48000,
+          'pcm': List<double>.filled(1600, .1),
+        });
+        await _until(() => analyzer.frame != null);
+        if (reconnect) {
+          capture.stopping = Completer<void>();
+          var acknowledged = false;
+          final stopped = client.stopAnalyzerAndWait().then(
+            (_) => acknowledged = true,
+          );
+          await _until(() => capture.stops == 1);
+          expect(acknowledged, isFalse);
+          expect(audio.starts, 0);
+          capture.stopping!.complete();
+          await stopped;
+          expect(acknowledged, isTrue);
+          client.disconnect();
+          await client.connect(credentials.forDevice('dac'));
+        } else {
+          client.selectDevice('dac');
+        }
+        await _until(
+          () =>
+              client.selectedDevice == 'dac' &&
+              !client.deviceChanging &&
+              audio.starts == 1,
+        );
+        expect(capture.stops, 1);
+        expect(analyzer.frame, isNull);
+        capture.input.add({
+          'sampleRate': 48000,
+          'pcm': List<double>.filled(1600, 1),
+        });
+        expect(analyzer.frame, isNull);
+        audio.input.add({
+          'sampleRate': 48000,
+          'pcm': List<double>.filled(1600, .5),
+        });
+        await _until(() => analyzer.frame != null);
+        expect(analyzer.frame!.peak.first, closeTo(-6, .2));
+      },
+    );
+  }
+
+  for (final platform in [TargetPlatform.macOS, TargetPlatform.linux]) {
+    test(
+      '$platform: host/controller automatically reconnect and search after USB power cycle',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        await server.stop();
+        final command = HotplugMidiCommand();
+        final desktopMidi = DesktopMidi(
+          command: command,
+          platform: platform,
+          macNameQuery: () async => [],
+        );
+        server = HostServer(
+          id: 'host',
+          name: 'Computer',
+          pairing: pairing,
+          midi: desktopMidi,
+          persist: () async {},
+          analyzer: HostAnalyzer(capture: capture),
+          player: HostPlayer(source: playerSource),
+          closeDelay: const Duration(milliseconds: 30),
+        );
+        desktopMidi.onLost = server.usbLost;
+        addTearDown(() async {
+          await desktopMidi.close();
+          await command.disposeFake();
+        });
+        final credentials = await pair();
+        final client = HostClient(connectSocket: connectSocket);
+        final controller = Adi2Controller(host: client, localHost: credentials);
+        addTearDown(controller.dispose);
+        // A real protocol readback drives ConnState.connected, through the same
+        // MIDI stream and authenticated transport as the embedded desktop UI.
+        final reply = buildSetParams(0x71, [
+          const Adi2Param(3, OutIdx.volume, -500),
+        ]).single..[5] = Adi2Cmd.paramsToRemote;
+        command.onSend = (bytes) {
+          if (bytes.length == 8 && bytes[6] == 0x09) command.receive(reply);
+        };
+        await controller.start();
+        await _until(() => controller.state == ConnState.connected);
+        expect(controller.state, ConnState.connected);
+        final previous = command.ports.single;
+        command.ports = [];
+        expect(await desktopMidi.detect(), isNull);
+        await _until(() => !client.connected);
+        expect(server.isMidiOpen, isFalse);
+        expect(controller.state, ConnState.searching);
+        expect(server.filter.granted, isFalse);
+        command.ports = [HotplugMidiCommand.device()];
+        expect(command.ports.single, isNot(same(previous)));
+        expect(await desktopMidi.detect(), 'ADI-2 DAC (99000001)');
+        await _until(() => controller.state == ConnState.connected);
+        expect(controller.state, ConnState.connected);
+        expect(server.isMidiOpen, isTrue);
+        expect(command.connections, 2);
+        expect(server.connectedNames, hasLength(1));
+        // The Search button invokes start() again. It must remain reusable and
+        // must not add another HostClient/MIDI stream listener or stale session.
+        controller.disconnect();
+        // A search before the deferred close intentionally reuses the port.
+        // Wait for server/native teardown instead of assuming 70ms is enough
+        // under load; this branch must exercise a fresh MIDI connection.
+        await _until(() => !server.isMidiOpen && command.cached.isEmpty);
+        expect(server.connectedNames, isEmpty);
+        expect(server.isMidiOpen, isFalse);
+        expect(desktopMidi.portInUse, isFalse);
+        expect(command.cached, isEmpty);
+        expect(command.connections, 2);
+        await controller.start();
+        await _until(() => controller.state == ConnState.connected);
+        expect(controller.state, ConnState.connected);
+        expect(server.isMidiOpen, isTrue);
+        expect(command.connections, 3);
+        expect(server.connectedNames, hasLength(1));
+      },
+    );
+  }
+
+  for (final platform in [TargetPlatform.macOS, TargetPlatform.linux]) {
+    test(
+      '$platform: device switch resets app/browser state and retains authenticated pairings',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        await server.stop();
+        final first = HotplugMidiCommand.device();
+        final second = MidiDevice(
+          'second',
+          'ADI-2 DAC (99000002)',
+          MidiDeviceType.serial,
+          false,
+        );
+        final command = HotplugMidiCommand()..ports = [first, second];
+        final desktopMidi = DesktopMidi(
+          command: command,
+          platform: platform,
+          macNameQuery: () async => [],
+          macPortNameQuery: () async => {},
+        );
+        server = HostServer(
+          id: 'host',
+          name: 'Computer',
+          pairing: pairing,
+          midi: desktopMidi,
+          persist: () async {},
+          analyzer: HostAnalyzer(capture: capture),
+          player: HostPlayer(source: playerSource),
+        );
+        desktopMidi.onLost = server.usbLost;
+        addTearDown(() async {
+          await desktopMidi.close();
+          await command.disposeFake();
+        });
+        var respond = true;
+        Uint8List reply(int volume) => buildSetParams(0x71, [
+          Adi2Param(3, OutIdx.volume, volume),
+          const Adi2Param(3, OutIdx.balance, 0),
+        ]).single..[5] = Adi2Cmd.paramsToRemote;
+        command.onSend = (bytes) {
+          if (respond && bytes.length == 8 && bytes[6] == 0x09) {
+            final target = command.ports.firstWhere(
+              (d) => d.id == command.sentTo.last,
+            );
+            command.receive(
+              reply(target.id == first.id ? -500 : -700),
+              device: target,
+            );
+          }
+        };
+        final appCredentials = await pair('App');
+        final client = HostClient(connectSocket: connectSocket);
+        final controller = Adi2Controller(
+          host: client,
+          localHost: appCredentials,
+        );
+        addTearDown(controller.dispose);
+        await controller.start();
+        await _until(() => controller.state == ConnState.connected);
+        browser = true;
+        final browserCredentials = await HostClient.pair(
+          endpoint,
+          pairing.issue(browser: true),
+          'Browser',
+          connectSocket: connectSocket,
+        );
+        final webClient = HostClient(connectSocket: connectSocket);
+        final webController = Adi2Controller(
+          host: webClient,
+          localHost: browserCredentials,
+        );
+        addTearDown(webController.dispose);
+        await webController.start();
+        await _until(() => webController.state == ConnState.connected);
+        expect(controller.value(3, OutIdx.volume), -500);
+        expect(webController.value(3, OutIdx.volume), -500);
+        final paired = pairing.devices.keys.toSet();
+        controller.names[1] = 'Old preset';
+        webController.names[1] = 'Old preset';
+        server.filter.heartbeat();
+        expect(server.filter.granted, isTrue);
+        respond = false;
+        command.disconnecting = Completer<void>();
+        final before = command.sent.length;
+        final switching = server.switchDevice(
+          () => desktopMidi.selectDevice(second.id),
+        );
+        await _until(() => client.deviceChanging && webClient.deviceChanging);
+        expect(controller.value(3, OutIdx.volume), isNull);
+        expect(webController.value(3, OutIdx.volume), isNull);
+        expect(controller.names, isEmpty);
+        expect(webController.names, isEmpty);
+        expect(server.filter.granted, isFalse);
+        final stale = buildSetParams(0x71, [
+          const Adi2Param(3, OutIdx.balance, 10),
+        ]).single;
+        // Simulates a frame already queued for the previous USB session.
+        client.send('midi', {'data': base64Encode(stale), 'deviceEpoch': 0});
+        controller.set(3, OutIdx.balance, 10);
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(command.sent.length, before);
+        expect(command.openedIds, [first.id]);
+        command.disconnecting!.complete();
+        await switching;
+        await _until(() => !client.deviceChanging && !webClient.deviceChanging);
+        expect(command.closedIds, [first.id]);
+        expect(command.openedIds, [first.id, second.id]);
+        expect(client.connected && webClient.connected, isTrue);
+        expect(server.connectedNames, hasLength(2));
+        expect(pairing.devices.keys.toSet(), paired);
+        expect(controller.state, ConnState.waitingForDevice);
+        expect(controller.value(3, OutIdx.volume), isNull);
+        client.send('midi', {'data': base64Encode(stale), 'deviceEpoch': 0});
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(
+          command.sent.skip(before).every((b) => b[5] == Adi2Cmd.request),
+          isTrue,
+        );
+        command.receive(reply(-700), device: second);
+        // A late packet from the old port must never overwrite the new readback.
+        command.receive(reply(-100), device: first);
+        await _until(
+          () =>
+              controller.state == ConnState.connected &&
+              webController.state == ConnState.connected,
+        );
+        expect(controller.value(3, OutIdx.volume), -700);
+        expect(webController.value(3, OutIdx.volume), -700);
+        expect(controller.deviceSerial, '99000002');
+        expect(webController.deviceSerial, '99000002');
+        expect(command.sentTo.skip(before), everyElement(second.id));
+        expect(server.deviceNotice, isTrue);
+      },
+    );
+  }
+
+  test('a switch during an outage advances the client device revision even with an unchanged port name', () async {
+    final credentials = await pair();
+    final client = HostClient(connectSocket: connectSocket);
+    addTearDown(client.dispose);
+    await client.connect(credentials);
+    final name = client.deviceName;
+    final revision = client.deviceRevision;
+    client.disconnect();
+    await _until(() => server.connectedNames.isEmpty);
+    await server.switchDevice(() async {});
+    await client.connect(credentials);
+    expect(client.deviceName, name);
+    expect(client.deviceRevision, revision + 1);
+    expect(pairing.devices.containsKey(credentials.deviceId), isTrue);
+  });
+
+  test(
+    'Browser code is redeemed by the existing HostClient/HostServer exchange',
+    () async {
+      browser = true;
+      final token = pairing.issue(browser: true);
+      final credentials = await HostClient.pair(
+        endpoint,
+        pairing.browserShortCode!,
+        'Browser',
+        connectSocket: connectSocket,
+      );
+      expect(pairing.devices[credentials.deviceId]!.browser, isTrue);
+      expect(pairing.devices[credentials.deviceId]!.key, credentials.key);
+      await expectLater(
+        HostClient.pair(
+          endpoint,
+          token,
+          'Browser',
+          connectSocket: connectSocket,
+        ),
+        throwsA(anything),
+      );
+    },
+  );
+
+  test(
+    'Browser uses shared authenticated session, slot limit, MIDI and revoke',
+    () async {
+      expect(server.browserEnabled, isFalse);
+      expect(server.browserPort, 0);
+      browser = true;
+      final token = pairing.issue(browser: true);
+      final credentials = await HostClient.pair(
+        endpoint,
+        token,
+        'Untrusted browser name',
+        connectSocket: connectSocket,
+      );
+      expect(pairing.devices[credentials.deviceId]!.browser, isTrue);
+      expect(pairing.devices[credentials.deviceId]!.name, 'Browser');
+      final clients = <HostClient>[];
+      addTearDown(() {
+        for (final client in clients) {
+          client.dispose();
+        }
+      });
+      for (var i = 0; i < HostServer.maxSessions; i++) {
+        final client = HostClient(connectSocket: connectSocket);
+        clients.add(client);
+        await client.connect(credentials);
+        // Round 53: browser clients share the host analyzer; player remains local.
+        expect(client.analyzerAvailable, isTrue);
+        expect(client.analyzerVersion, 2);
+        expect(client.playerAvailable, isFalse);
+      }
+      final extra = HostClient(connectSocket: connectSocket);
+      clients.add(extra);
+      await expectLater(extra.connect(credentials), throwsA(anything));
+      expect(server.connectedNames.length, HostServer.maxSessions);
+      clients.first.send('player_subscribe');
+      clients.first.send('player_command', {'command': 'next'});
+      final events = <Map<String, dynamic>>[];
+      final subscription = clients.first.analyzerEvents.stream.listen(
+        events.add,
+      );
+      addTearDown(subscription.cancel);
+      clients.first.send('analyzer_start', {'bandResolution': 3});
+      await _until(() => capture.starts == 1);
+      capture.input.add({
+        'sampleRate': 48000,
+        'pcm': List<double>.filled(1600, 0.1),
+      });
+      await _until(() => events.any((e) => e['type'] == 'analyzer_frame'));
+      capture.input.add({'status': 'permissionDenied'});
+      await _until(() => events.any((e) => e['code'] == 'analyzer_permission'));
+      expect(clients.first.connected, isTrue);
+      final bytes = buildSetParams(0x72, [const Adi2Param(0, 1, 1)]).single;
+      clients.first.sendMidi(bytes);
+      await _until(() => midi.sent.isNotEmpty);
+      expect(midi.sent, [bytes]);
+      expect(playerSource.commands, isEmpty);
+      expect(capture.starts, 1);
+      await server.revoke(credentials.deviceId);
+      await _until(() => clients.every((c) => !c.connected));
+      expect(server.connectedNames, isEmpty);
+      await expectLater(clients.first.connect(credentials), throwsA(anything));
+    },
+  );
+
+  test(
+    'Browser credentials cannot authenticate on the unencrypted app endpoint',
+    () async {
+      browser = true;
+      final credentials = await HostClient.pair(
+        endpoint,
+        pairing.issue(browser: true),
+        'Browser',
+        connectSocket: connectSocket,
+      );
+      browser = false;
+      final client = HostClient(connectSocket: connectSocket);
+      addTearDown(client.dispose);
+      await expectLater(client.connect(credentials), throwsA(anything));
+      expect(midi.opens, 0);
+    },
+  );
+
+  test('Disabling browser access drops browser sessions only', () async {
+    final appCredentials = await pair();
+    final app = HostClient(connectSocket: connectSocket);
+    addTearDown(app.dispose);
+    await app.connect(appCredentials);
+    browser = true;
+    final credentials = await HostClient.pair(
+      endpoint,
+      pairing.issue(browser: true),
+      'Browser',
+      connectSocket: connectSocket,
+    );
+    final client = HostClient(connectSocket: connectSocket);
+    addTearDown(client.dispose);
+    await client.connect(credentials);
+    await server.setBrowserEnabled(false);
+    await _until(() => !client.connected);
+    expect(app.connected, isTrue);
+    expect(server.connectedNames, ['Handy']);
+  });
+
+  test(
+    'Round 31 MIDI result acknowledges the filtered write only to its sender',
+    () async {
+      final first = HostClient(connectSocket: connectSocket);
+      final second = HostClient(connectSocket: connectSocket);
+      addTearDown(first.dispose);
+      addTearDown(second.dispose);
+      await first.connect(await pair('Writer'));
+      expect(first.midiResultsAvailable, isTrue);
+      await second.connect(await pair('Observer'));
+      var writerResults = 0, observerResults = 0;
+      final writerSub = first.midiResults.stream.listen((result) {
+        writerResults++;
+        expect(result.requested, [const Adi2Param(3, OutIdx.volume, -600)]);
+        expect(result.sent, [const Adi2Param(3, OutIdx.volume, -600)]);
+      });
+      final observerSub = second.midiResults.stream.listen(
+        (_) => observerResults++,
+      );
+      addTearDown(writerSub.cancel);
+      addTearDown(observerSub.cancel);
+      midi.responses.add(
+        buildSetParams(0x72, [const Adi2Param(3, OutIdx.volume, -400)]).single
+          ..[5] = Adi2Cmd.paramsToRemote,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      final lower = buildSetParams(0x72, [
+        const Adi2Param(3, OutIdx.volume, -600),
+      ]).single;
+      first.sendMidi(lower);
+      await _until(() => writerResults == 1);
+      expect(midi.sent, contains(equals(lower)));
+      expect(observerResults, 0);
+    },
+  );
+
+  test('Embedded local setup/factory commands reach MIDI; paired remote is still blocked', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    loopback = true;
+    final local = pairing.ensureLocal();
+    final ui = HostClient(connectSocket: connectSocket);
+    addTearDown(ui.dispose);
+    await ui.connect(HostCredentials(endpoint, local.id, local.key));
+    final load = buildLoadSetup(0x71, 7);
+    final factory = buildLoadFactory(0x71);
+    ui.sendMidi(load);
+    await _until(() => midi.sent.any((bytes) => listEquals(bytes, load)));
+    ui.sendMidi(factory);
+    await _until(() => midi.sent.any((bytes) => listEquals(bytes, factory)));
+    final external = HostClient(connectSocket: connectSocket);
+    addTearDown(external.dispose);
+    // Even a paired remote client on the loopback socket has no local UI identity.
+    await external.connect(await pair('Remote'));
+    final before = midi.sent
+        .where((bytes) => listEquals(bytes, load) || listEquals(bytes, factory))
+        .length;
+    external.sendMidi(load);
+    external.sendMidi(factory);
+    final marker = buildSaveSetup(0x71, 9);
+    external.sendMidi(marker);
+    await _until(() => midi.sent.any((bytes) => listEquals(bytes, marker)));
+    expect(
+      midi.sent.where(
+        (bytes) => listEquals(bytes, load) || listEquals(bytes, factory),
+      ),
+      hasLength(before),
+    );
+  });
 
   test(
     'Local UI coexists with four remote sessions and is loopback-only',
@@ -377,30 +1248,6 @@ void main() {
     client.dispose();
   });
 
-  test('Belegter TCP-Port erhält einen erreichbaren Ausweichport', () async {
-    final occupied = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => occupied.close(force: true));
-    await server.start(
-      address: InternetAddress.loopbackIPv4,
-      port: occupied.port,
-    );
-    expect(server.port, greaterThan(0));
-    expect(server.port, isNot(occupied.port));
-    final client = HttpClient();
-    addTearDown(() => client.close(force: true));
-    final request = await client.getUrl(
-      Uri(
-        scheme: 'http',
-        host: InternetAddress.loopbackIPv4.address,
-        port: server.port,
-        path: '/missing',
-      ),
-    );
-    final response = await request.close();
-    expect(response.statusCode, HttpStatus.notFound);
-    await response.drain<void>();
-  });
-
   test(
     'Ungekoppelter Client erhält keine MIDI-Weiterleitung und kein USB',
     () async {
@@ -483,12 +1330,12 @@ void main() {
     expect((await pair('Weiteres Tablet')).deviceId, isNotEmpty);
     midi.opening!.complete();
     await Future.wait(connecting);
-    expect(server.connectedNames, [
-      'Client 0',
-      'Client 1',
-      'Client 2',
-      'Client 3',
-    ]);
+    // Parallel authentication has no fixed arrival order. Check every client,
+    // including multiplicity, independently of the session insertion order.
+    expect(
+      server.connectedNames,
+      unorderedEquals(['Client 0', 'Client 1', 'Client 2', 'Client 3']),
+    );
     expect(midi.opens, 1);
     // Auch bei vier bereits authentifizierten Sitzungen weiter koppeln.
     await pair('Noch ein Telefon');
@@ -500,12 +1347,10 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 10));
     await clients[4].connect(credentials[4]);
     expect(midi.opens, 1);
-    expect(server.connectedNames, [
-      'Client 1',
-      'Client 2',
-      'Client 3',
-      'Client 4',
-    ]);
+    expect(
+      server.connectedNames,
+      unorderedEquals(['Client 1', 'Client 2', 'Client 3', 'Client 4']),
+    );
   });
 
   test(

@@ -1,5 +1,6 @@
 import 'package:adi2_remote/app_settings.dart';
 import 'package:adi2_remote/desktop/desktop_compact_scale.dart';
+import 'package:adi2_remote/desktop/window_resize.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -48,6 +49,37 @@ void main() {
       await AppSettings.instance.setLinuxCompact(false);
       await tester.pump();
       expect(find.byKey(const ValueKey('desktop-compact-scale')), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Beim Ziehen der Fenstergröße zeigt die Skalierung ein Bild, danach live',
+    (tester) async {
+      await AppSettings.instance.setLinuxCompact(true);
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => DesktopCompactScale(child: child!),
+          home: const SizedBox.expand(),
+        ),
+      );
+      SnapshotController controller() => tester
+          .widget<SnapshotWidget>(
+            find
+                .descendant(
+                  of: find.byKey(const ValueKey('desktop-compact-scale')),
+                  matching: find.byType(SnapshotWidget),
+                )
+                .first,
+          )
+          .controller;
+      expect(controller().allowSnapshotting, isFalse);
+      WindowResize.instance.step();
+      await tester.pump();
+      expect(controller().allowSnapshotting, isTrue);
+      await tester.pump(WindowResize.settle + const Duration(milliseconds: 10));
+      expect(controller().allowSnapshotting, isFalse);
+      await AppSettings.instance.setLinuxCompact(false);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );

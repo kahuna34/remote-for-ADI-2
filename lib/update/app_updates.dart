@@ -1,4 +1,4 @@
-import 'dart:io';
+import '../platform/runtime_platform.dart';
 
 import 'package:flutter/foundation.dart';
 
@@ -57,14 +57,14 @@ class AppUpdates extends ChangeNotifier {
   }
 
   Future<void> initialize() async {
-    if (isPlayStoreBuild) return;
+    if (kIsWeb || isPlayStoreBuild) return;
     await (_initializing ??= _initialize());
   }
 
   Future<void> _initialize() async {
     final settings = AppSettings.instance;
     await settings.load();
-    if (isPlayStoreBuild) return;
+    if (kIsWeb || isPlayStoreBuild) return;
     if (_hostChecker != null) {
       checker = await _hostChecker;
       hostResultChanged();
@@ -77,6 +77,8 @@ class AppUpdates extends ChangeNotifier {
           : Platform.isLinux
           ? UpdatePlatform.linux
           : UpdatePlatform.other,
+      linuxDeb:
+          Platform.isLinux && isLinuxDebInstall(Platform.resolvedExecutable),
       enabled: settings.updateCheck,
       lastCheck: settings.lastUpdateCheck,
       skippedVersion: settings.skippedUpdateVersion,
@@ -117,14 +119,16 @@ class AppUpdates extends ChangeNotifier {
   }
 
   Future<UpdateResult> checkNow() async {
-    if (isPlayStoreBuild) return const UpdateResult(UpdateStatus.skipped);
+    if (kIsWeb || isPlayStoreBuild) {
+      return const UpdateResult(UpdateStatus.skipped);
+    }
     if (checker == null) await initialize();
     final value = await checker!.check(manual: true);
     return value;
   }
 
   void settingsChanged() {
-    if (isPlayStoreBuild) return;
+    if (kIsWeb || isPlayStoreBuild) return;
     checker?.enabled = AppSettings.instance.updateCheck;
     if (checker?.enabled ?? false) checker?.check();
   }

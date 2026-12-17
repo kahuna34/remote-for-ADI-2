@@ -47,6 +47,92 @@ void main() {
     addTearDown(() => AppLang.instance.language = previous);
   });
 
+  testWidgets(
+    'compact analyzer can hide numbers while preserving stereo meters',
+    (tester) async {
+      final controller = AnalyzerController()
+        ..status = AnalyzerStatus.running
+        ..frame = const AnalyzerFrame(
+          sampleRate: 48000,
+          spectrum: [],
+          peak: [-12, -13],
+          rms: [-20, -21],
+          clipped: [false, false],
+        );
+      addTearDown(controller.dispose);
+      await settings.setAnalyzerMainView(AnalyzerMainView.both);
+      for (final showValues in [false, true]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(),
+            home: Scaffold(
+              body: showValues
+                  ? AnalyzerDisplay(controller: controller, compact: true)
+                  : AnalyzerDisplay(
+                      controller: controller,
+                      compact: true,
+                      showLevelValues: false,
+                    ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.text(tr('Peak / RMS · dBFS')),
+          showValues ? findsOneWidget : findsNothing,
+        );
+        final bars = tester
+            .widgetList<AnalyzerLevelBar>(find.byType(AnalyzerLevelBar))
+            .toList();
+        expect(bars.length, 2);
+        expect(bars.map((bar) => bar.channel), [0, 1]);
+        expect(bars.every((bar) => bar.showValues == showValues), isTrue);
+        for (final bar in bars) {
+          final finder = find.byWidget(bar);
+          expect(meterRms(tester, finder).width, greaterThan(0));
+          // A compact row always paints its L/R label. Only the default Smart
+          // presentation additionally paints a numeric paragraph after the bars.
+          var paragraphs = 0;
+          expect(
+            (Canvas canvas) => meterPainter(
+              tester,
+              finder,
+            ).paint(canvas, tester.getSize(finder)),
+            paints..everything((method, _) {
+              if (method == #drawParagraph) paragraphs++;
+              return true;
+            }),
+          );
+          expect(paragraphs, showValues ? 2 : 1);
+        }
+        expect(tester.takeException(), isNull);
+      }
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('Round 56: ambiguous capture displays a localized explanation', (
+    tester,
+  ) async {
+    final controller = AnalyzerController()
+      ..status = AnalyzerStatus.usbUnavailable
+      ..inputErrorCode = 'analyzer_capture_ambiguous'
+      ..inputRejected = true;
+    addTearDown(controller.dispose);
+    for (final language in AppLanguage.values) {
+      AppLang.instance.language = language;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: AnalyzerDisplay(controller: controller)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(tr('Aufnahmegerät nicht eindeutig')), findsOneWidget);
+      expect(find.byKey(const ValueKey('analyzer-spectrum')), findsNothing);
+      expect(find.text(tr('Erneut versuchen')), findsOneWidget);
+    }
+  });
+
   testWidgets('microphone fallback shows source warning without a spectrum', (
     tester,
   ) async {
@@ -174,6 +260,9 @@ void main() {
     testWidgets('RMS fill and peak marker remain distinct compact=$compact', (
       tester,
     ) async {
+      // Geometrie ist für 60 dB Bereich berechnet (Standard ist 80 dB).
+      AppSettings.instance.analyzerRange = 60;
+      addTearDown(() => AppSettings.instance.analyzerRange = 80);
       final c = AnalyzerController()..status = AnalyzerStatus.running;
       addTearDown(c.dispose);
       c.frame = AnalyzerFrame(
@@ -428,13 +517,12 @@ void main() {
       expect(controller.bars, isTrue);
       expect(
         find.byType(AnalyzerChoices<AnalyzerBandResolution>),
-        findsOneWidget,
+        findsNothing,
       );
-      await tester.tap(find.text('1/12').last);
-      await tester.pumpAndSettle();
-      expect(controller.bandResolution, AnalyzerBandResolution.twelfth);
-      await controller.setBandResolution(AnalyzerBandResolution.third);
-      await tester.pumpAndSettle();
+      expect(find.byType(DropdownButton<AnalyzerBandResolution>), findsNothing);
+      for (final label in ['1/3', '1/6', '1/12']) {
+        expect(find.text(label), findsNothing);
+      }
       expect(controller.bandResolution, AnalyzerBandResolution.third);
       for (final size in [const Size(914, 411), const Size(740, 360)]) {
         tester.view.physicalSize = size;

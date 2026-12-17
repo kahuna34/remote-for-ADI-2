@@ -1,12 +1,17 @@
+import 'desktop/desktop_widgets.dart';
+import 'desktop/desktop_popup.dart';
 import 'easy_slot_preview.dart';
 
 import 'package:flutter/material.dart';
 
 import '../app_settings.dart';
+import '../desktop/host_interface.dart';
 import '../device/adi2_controller.dart';
+import 'source_option.dart';
 import '../easy/easy_layout.dart';
 import '../eq/eq_library.dart';
 import '../l10n/l10n.dart';
+import '../protocol/adi2_codec.dart';
 import '../protocol/adi2_params.dart';
 import 'outputs_page.dart';
 import 'easy_size_picker.dart';
@@ -70,7 +75,7 @@ class _EasyModeEditorState extends State<_ModelEditor> {
     final source = _output;
     final snapshot = _setup;
     final targets = <int>{};
-    final result = await showDialog<bool>(
+    final result = await showDesktopDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, update) => AlertDialog(
@@ -157,72 +162,76 @@ class _EasyModeEditorState extends State<_ModelEditor> {
     final name = TextEditingController(text: slots.names[selected] ?? '');
     final route = DialogRoute<int>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => AlertDialog(
-          title: Text(tr('Setup speichern …')),
-          content: SizedBox(
-            width: 400,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      for (var i = 0; i < 4; i++)
-                        Expanded(
-                          child: Padding(
-                            padding: EdgeInsets.only(right: i == 3 ? 0 : 4),
-                            child: EasySlotPreview(
-                              key: ValueKey('easy-save-slot-$i'),
-                              ctrl: _ctrl,
-                              output: _output,
-                              index: i,
-                              layout: slots.layouts[i]?.pageFor(_output),
-                              name: slots.names[i],
-                              active: selected == i,
-                              onTap: () => update(() {
-                                selected = i;
-                                name.text = slots.names[i] ?? '';
-                              }),
+      builder: (ctx) => Theme(
+        data: usesDesktopPopups ? desktopPopupTheme(ctx) : Theme.of(ctx),
+        child: StatefulBuilder(
+          builder: (ctx, update) => AlertDialog(
+            title: Text(tr('Setup speichern …')),
+            content: SizedBox(
+              width: 400,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        for (var i = 0; i < 4; i++)
+                          Expanded(
+                            child: Padding(
+                              padding: EdgeInsets.only(right: i == 3 ? 0 : 4),
+                              child: EasySlotPreview(
+                                showPreview: !hostHasInterface,
+                                key: ValueKey('easy-save-slot-$i'),
+                                ctrl: _ctrl,
+                                output: _output,
+                                index: i,
+                                layout: slots.layouts[i]?.pageFor(_output),
+                                name: slots.names[i],
+                                active: selected == i,
+                                onTap: () => update(() {
+                                  selected = i;
+                                  name.text = slots.names[i] ?? '';
+                                }),
+                              ),
                             ),
                           ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  TextField(
-                    key: const ValueKey('easy-slot-name'),
-                    controller: name,
-                    decoration: InputDecoration(
-                      labelText: tr('Name (optional)'),
+                      ],
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 16),
+                    TextField(
+                      key: const ValueKey('easy-slot-name'),
+                      controller: name,
+                      decoration: InputDecoration(
+                        labelText: tr('Name (optional)'),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(tr('Abbrechen')),
+              ),
+              FilledButton(
+                key: const ValueKey('easy-save-setup-confirm'),
+                onPressed: () async {
+                  if (slots.layouts[selected] != null &&
+                      !await confirmEasyAction(
+                        ctx,
+                        trf('Eigene Ansicht {n} überschreiben?', {
+                          'n': selected + 1,
+                        }),
+                      )) {
+                    return;
+                  }
+                  if (ctx.mounted) Navigator.pop(ctx, selected);
+                },
+                child: Text(tr('Speichern')),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(tr('Abbrechen')),
-            ),
-            FilledButton(
-              key: const ValueKey('easy-save-setup-confirm'),
-              onPressed: () async {
-                if (slots.layouts[selected] != null &&
-                    !await confirmEasyAction(
-                      ctx,
-                      trf('Eigene Ansicht {n} überschreiben?', {
-                        'n': selected + 1,
-                      }),
-                    )) {
-                  return;
-                }
-                if (ctx.mounted) Navigator.pop(ctx, selected);
-              },
-              child: Text(tr('Speichern')),
-            ),
-          ],
         ),
       ),
     );
@@ -474,7 +483,7 @@ class _EasyModeEditorState extends State<_ModelEditor> {
   Future<AppEqPreset?> _pickAppPreset() async {
     final items = await EqLibrary.load();
     if (!mounted) return null;
-    return showModalBottomSheet<AppEqPreset>(
+    return showDesktopPopup<AppEqPreset>(
       context: context,
       useSafeArea: true,
       builder: (ctx) => ListView(
@@ -525,9 +534,12 @@ class _EasyModeEditorState extends State<_ModelEditor> {
           EasyTileType.sourceDirect => <int, String>{
             for (final d in outputParams(
               _variant,
-              phones: output != 3,
+              phones: (output ?? _output) != Adi2Addr.line,
+              ph34: (output ?? _output) == Adi2Addr.ph34,
+              basicMode: _ctrl.reportedBasicMode,
             ).where((d) => d.index == OutIdx.source))
-              for (var n = d.min; n <= d.max; n++) n: d.format(n),
+              for (var n = d.min; n <= d.max; n++)
+                n: _ctrl.formatOutputSource(output ?? _output, raw: n),
           },
           EasyTileType.basicMode => <int, String>{
             for (final d in deviceParams(_variant).where((d) => d.index == 6))
@@ -535,6 +547,10 @@ class _EasyModeEditorState extends State<_ModelEditor> {
           },
           _ => <int, String>{},
         };
+        String? sourceReason(int value) =>
+            tile.type == EasyTileType.sourceDirect
+            ? _ctrl.sourceDisabledReason(output ?? _output, value)
+            : null;
         Widget content(double pickerHeight) => SizedBox(
           width: double.infinity,
           child: SingleChildScrollView(
@@ -623,7 +639,9 @@ class _EasyModeEditorState extends State<_ModelEditor> {
                     const SizedBox(height: 16),
                     DropdownButtonFormField<int>(
                       key: const ValueKey('easy-param'),
-                      initialValue: param as int,
+                      initialValue: paramOptions.containsKey(param)
+                          ? param as int
+                          : null,
                       isExpanded: true,
                       decoration: InputDecoration(
                         labelText: _catalogTitle(tile.type),
@@ -632,10 +650,19 @@ class _EasyModeEditorState extends State<_ModelEditor> {
                         for (final e in paramOptions.entries)
                           DropdownMenuItem(
                             value: e.key,
-                            child: Text(
-                              '${e.key} · ${e.value}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            enabled: sourceReason(e.key) == null,
+                            child: SourceOption(
+                              reason: sourceReason(e.key),
+                              child: Text(
+                                '${e.key} · ${e.value}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: ts(14).copyWith(
+                                  decoration: sourceReason(e.key) != null
+                                      ? TextDecoration.lineThrough
+                                      : null,
+                                ),
+                              ),
                             ),
                           ),
                       ],
@@ -961,7 +988,7 @@ class _EasyModeEditorState extends State<_ModelEditor> {
                             }),
                             style: ts(16, weight: 600),
                           ),
-                          SwitchListTile(
+                          designSwitchListTile(
                             key: const ValueKey('easy-same-page'),
                             contentPadding: EdgeInsets.zero,
                             title: Text(tr('Für alle Ausgänge gleich')),
@@ -1048,7 +1075,9 @@ class _EasyModeEditorState extends State<_ModelEditor> {
                                   style: ts(12, color: Palette.muted),
                                 ),
                                 Text(
-                                  tr('lange drücken = verschieben'),
+                                  easyDesktopPointer
+                                      ? tr('ziehen = verschieben')
+                                      : tr('lange drücken = verschieben'),
                                   style: ts(12, color: Palette.muted),
                                 ),
                               ],

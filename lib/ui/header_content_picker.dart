@@ -1,3 +1,8 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
+
+import 'desktop/desktop_popup.dart';
+import 'desktop/desktop_widgets.dart';
+
 import 'package:flutter/material.dart';
 
 import '../analyzer/header_content.dart';
@@ -18,14 +23,19 @@ class HeaderContentPicker extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(tr('Anzeige unter der Kopfzeile'), style: ts(14, weight: 600)),
+        Text(
+          tr('Anzeige unter der Kopfzeile'),
+          style: (usesDesktopPopups ? dts : ts)(14, weight: 600),
+        ),
         const SizedBox(height: 8),
         Wrap(
           spacing: 6,
           runSpacing: 4,
           children: [
-            for (final item in HeaderContent.values)
-              ChoiceChip(
+            for (final item in HeaderContent.values.where(
+              (item) => !kIsWeb || item != HeaderContent.player,
+            ))
+              designChoiceChip(
                 key: ValueKey('header-${item.name}'),
                 label: Text(
                   tr(switch (item) {
@@ -44,7 +54,7 @@ class HeaderContentPicker extends StatelessWidget {
           const SizedBox(height: 8),
           Text(
             tr('Quelle: Automatisch (Loopback, sonst Eingang)'),
-            style: ts(12, color: Palette.muted),
+            style: (usesDesktopPopups ? dts : ts)(12, color: Palette.muted),
           ),
         ],
       ],

@@ -13,24 +13,29 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <map>
 
 // Native capture only. Flutter channels and event sinks stay on the UI thread.
 class AnalyzerCapture {
  public:
   static constexpr UINT kMessage = WM_APP + 71;
-  AnalyzerCapture(flutter::BinaryMessenger* messenger, HWND window);
+  AnalyzerCapture(flutter::BinaryMessenger* messenger, HWND window, const std::string& device_id = "");
   ~AnalyzerCapture();
   void Drain();
  private:
   struct Packet {
     std::vector<double> pcm;
     int rate = 0;
-    std::string device, computer, error;
+    int channels = 2;
+    std::string device, computer, serial, error;
   };
   void Start();
   void Stop();
   void Run();
   void Queue(Packet packet);
+  std::string target_name_;
+  std::map<std::string, std::unique_ptr<AnalyzerCapture>> children_;
+  flutter::BinaryMessenger* messenger_;
   HWND window_;
   HANDLE stop_;
   std::thread worker_;

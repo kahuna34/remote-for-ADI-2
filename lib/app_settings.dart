@@ -1,8 +1,10 @@
 // Einstellungen der App selbst (nicht des Geräts), gespeichert auf dem Handy.
 
 import 'eq/eq_library_feature.dart';
+import 'device_view_preferences.dart';
 
 import 'dart:convert';
+import 'dart:ui' show Size;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -18,9 +20,17 @@ enum AnalyzerMainView { spectrum, levels, both }
 
 enum TabletExtraContent { eq, analyzer, status, player }
 
+enum BrowserInterface { automatic, desktop, phone }
+
 class AppSettings extends ChangeNotifier {
   AppSettings._();
   static final AppSettings instance = AppSettings._();
+  String? devicePreferenceNamespace;
+  Future<SharedPreferences> _preferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    final namespace = devicePreferenceNamespace;
+    return namespace == null ? prefs : DeviceViewPreferences(prefs, namespace);
+  }
 
   static const safetyNoticeVersion = 1;
   int safetyNoticeAccepted = 0;
@@ -28,12 +38,12 @@ class AppSettings extends ChangeNotifier {
   Set<String> get eqFavorites => Set.unmodifiable(_eqFavorites);
 
   Future<void> loadSafetyNotice() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _preferences();
     safetyNoticeAccepted = prefs.getInt('safety_notice_version') ?? 0;
   }
 
   Future<void> acceptSafetyNotice() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _preferences();
     if (!await prefs.setInt('safety_notice_version', safetyNoticeVersion)) {
       throw StateError('Safety notice acceptance could not be saved');
     }
@@ -46,6 +56,31 @@ class AppSettings extends ChangeNotifier {
     final stored = _eqFavorites.toList()..sort();
     notifyListeners();
     return _persistEasy((prefs) => prefs.setStringList('eq_favorites', stored));
+  }
+
+  /// Desktop design is a host-only presentation preference.
+  bool desktopDesign = true;
+
+  BrowserInterface browserInterface = BrowserInterface.automatic;
+
+  bool browserUsesDesktop(Size window) => switch (browserInterface) {
+    BrowserInterface.automatic => window.width >= 1000 && window.height >= 600,
+    BrowserInterface.desktop => true,
+    BrowserInterface.phone => false,
+  };
+
+  Future<void> setBrowserInterface(BrowserInterface value) {
+    browserInterface = value;
+    notifyListeners();
+    return _persistEasy(
+      (prefs) => prefs.setString('browser_interface', value.name),
+    );
+  }
+
+  Future<void> setDesktopDesign(bool value) {
+    desktopDesign = value;
+    notifyListeners();
+    return _persistEasy((prefs) => prefs.setBool('desktop_design', value));
   }
 
   /// Hauptansicht wechselt zum Ausgang, den das Gerät als aktiv meldet
@@ -127,7 +162,7 @@ class AppSettings extends ChangeNotifier {
     );
   }
 
-  /// Linux-Programm: kompakte Ansicht wie am Handy (auch im breiten Fenster).
+  /// Linux layout option: Compact uses the phone layout, even in wide windows.
   bool linuxCompact = false;
   int linuxAnalyzerFps = 30;
 
@@ -214,7 +249,7 @@ class AppSettings extends ChangeNotifier {
       _daFilterLoad ??= _loadDaFilterSettings();
 
   Future<void> _loadDaFilterSettings() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _preferences();
     _daFilterSdLd.clear();
     _daFilterProbePending.clear();
     for (final key in ['da_filter_sd_ld', 'da_filter_probe_pending']) {
@@ -264,7 +299,7 @@ class AppSettings extends ChangeNotifier {
       } else {
         next[serial] = value;
       }
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _preferences();
       if (!await prefs.setString(key, jsonEncode(next))) {
         throw StateError('DA filter probe could not be saved');
       }
@@ -298,7 +333,7 @@ class AppSettings extends ChangeNotifier {
   ) async {
     _analyzerCalibrationAnswers[key] = accepted;
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _preferences();
       if (!await prefs.setString(
         'analyzer_calibration_answers',
         jsonEncode(_analyzerCalibrationAnswers),
@@ -326,7 +361,7 @@ class AppSettings extends ChangeNotifier {
       } else {
         next[key] = (offset * 10).round() / 10;
       }
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _preferences();
       if (!await prefs.setString('analyzer_calibrations', jsonEncode(next))) {
         throw StateError('Calibration could not be saved');
       }
@@ -393,6 +428,19 @@ class AppSettings extends ChangeNotifier {
     );
   }
 
+  /// Zero keeps a clip indication until the user resets it.
+  static const analyzerClipHoldOptions = [0, 2, 5, 10];
+  int analyzerClipHoldSeconds = 0;
+
+  Future<void> setAnalyzerClipHoldSeconds(int value) {
+    if (!analyzerClipHoldOptions.contains(value)) return Future.value();
+    analyzerClipHoldSeconds = value;
+    notifyListeners();
+    return _persistEasy(
+      (prefs) => prefs.setInt('analyzer_clip_hold_seconds', value),
+    );
+  }
+
   AnalyzerBallistics analyzerBallistics = AnalyzerBallistics.medium;
 
   Future<void> setAnalyzerBars(bool value) {
@@ -414,7 +462,10 @@ class AppSettings extends ChangeNotifier {
 
   /// -1 follows the device's Meter-Farbe parameter; 0–5 use its palette.
   int analyzerColor = -1;
-  int analyzerRange = 60;
+
+  /// Farbe der Peak-Hold-Marken: -1 = aufgehellte Analyzer-Farbe, 0–5 Palette.
+  int analyzerPeakColor = -1;
+  int analyzerRange = 80;
   bool analyzerLoopbackConfirmed = false;
 
   /// 0 follows the active output; otherwise an output address (3/6/9).
@@ -439,6 +490,12 @@ class AppSettings extends ChangeNotifier {
     return _persistEasy((prefs) => prefs.setInt('analyzer_color', value));
   }
 
+  Future<void> setAnalyzerPeakColor(int value) {
+    analyzerPeakColor = value;
+    notifyListeners();
+    return _persistEasy((prefs) => prefs.setInt('analyzer_peak_color', value));
+  }
+
   Future<void> setAnalyzerRange(int value) {
     analyzerRange = value;
     notifyListeners();
@@ -452,8 +509,18 @@ class AppSettings extends ChangeNotifier {
     );
   }
 
-  HeaderContent get headerContent =>
-      headerContentFromLegacy(showPlayer, showStatus, showAnalyzer);
+  HeaderContent get headerContent {
+    final content = headerContentFromLegacy(
+      showPlayer,
+      showStatus,
+      showAnalyzer,
+    );
+    return kIsWeb &&
+            (content == HeaderContent.player ||
+                content == HeaderContent.analyzer)
+        ? HeaderContent.status
+        : content;
+  }
 
   Future<void> setHeaderContent(HeaderContent content) {
     showAnalyzer = content == HeaderContent.analyzer;
@@ -545,7 +612,7 @@ class AppSettings extends ChangeNotifier {
   Future<void> _persistEasy(Future<bool> Function(SharedPreferences) write) {
     Future<void> persist() async {
       try {
-        await write(await SharedPreferences.getInstance());
+        await write(await _preferences());
       } catch (_) {}
     }
 
@@ -560,10 +627,10 @@ class AppSettings extends ChangeNotifier {
 
   Future<void> load({bool reload = false}) async {
     try {
-      if (reload) await (await SharedPreferences.getInstance()).reload();
+      if (reload) await (await _preferences()).reload();
       _daFilterLoad = null;
       await loadDaFilterSettings();
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _preferences();
       _analyzerCalibrationAnswers.clear();
       try {
         final answers = jsonDecode(
@@ -604,6 +671,14 @@ class AppSettings extends ChangeNotifier {
       }
       linuxLandscapeExtra = prefs.getBool('linux_landscape_extra') ?? true;
       linuxCompact = prefs.getBool('linux_compact') ?? false;
+      desktopDesign = prefs.getBool('desktop_design') ?? true;
+      browserInterface =
+          BrowserInterface.values
+              .where(
+                (value) => value.name == prefs.getString('browser_interface'),
+              )
+              .firstOrNull ??
+          BrowserInterface.automatic;
       linuxAnalyzerFps = prefs.getInt('linux_analyzer_fps') == 60 ? 60 : 30;
       tabletExtraContent =
           TabletExtraContent.values
@@ -658,15 +733,17 @@ class AppSettings extends ChangeNotifier {
           await prefs.setString('easy_slots_${variant.name}', slots.encode());
         }
       }
-      analyzerBandResolution =
-          AnalyzerBandResolution.values
-              .where(
-                (r) =>
-                    r.bandsPerOctave ==
-                    prefs.getInt('analyzer_bands_per_octave'),
-              )
-              .firstOrNull ??
-          AnalyzerBandResolution.third;
+      // Wählbar sind 1/3 und 1/6 Oktave; 1/12 bleibt intern (Diagnose).
+      analyzerBandResolution = prefs.getInt('analyzer_bands_per_octave') == 6
+          ? AnalyzerBandResolution.sixth
+          : AnalyzerBandResolution.third;
+      if (prefs.getInt('analyzer_bands_per_octave') !=
+          analyzerBandResolution.bandsPerOctave) {
+        await prefs.setInt(
+          'analyzer_bands_per_octave',
+          analyzerBandResolution.bandsPerOctave,
+        );
+      }
       analyzerBars = prefs.getBool('analyzer_bars') ?? true;
       analyzerPeakHold = prefs.getBool('analyzer_peak_hold') ?? true;
       analyzerPlayerOnTap = prefs.getBool('analyzer_player_on_tap') ?? false;
@@ -678,6 +755,11 @@ class AppSettings extends ChangeNotifier {
       if (!analyzerPeakHoldOptions.contains(analyzerPeakHoldSeconds)) {
         analyzerPeakHoldSeconds = 1;
       }
+      analyzerClipHoldSeconds = prefs.getInt('analyzer_clip_hold_seconds') ?? 0;
+      if (!analyzerClipHoldOptions.contains(analyzerClipHoldSeconds)) {
+        analyzerClipHoldSeconds = 0;
+      }
+      // Legacy 'rme' and unknown values use the new medium default.
       analyzerBallistics =
           AnalyzerBallistics.values
               .where((b) => b.name == prefs.getString('analyzer_ballistics'))
@@ -685,8 +767,12 @@ class AppSettings extends ChangeNotifier {
           AnalyzerBallistics.medium;
       analyzerColor = prefs.getInt('analyzer_color') ?? -1;
       if (analyzerColor < -1 || analyzerColor > 5) analyzerColor = -1;
-      analyzerRange = prefs.getInt('analyzer_range') ?? 60;
-      if (![60, 80, 100].contains(analyzerRange)) analyzerRange = 60;
+      analyzerPeakColor = prefs.getInt('analyzer_peak_color') ?? -1;
+      if (analyzerPeakColor < -1 || analyzerPeakColor > 5) {
+        analyzerPeakColor = -1;
+      }
+      analyzerRange = prefs.getInt('analyzer_range') ?? 80;
+      if (![60, 80, 100].contains(analyzerRange)) analyzerRange = 80;
       analyzerLoopbackConfirmed =
           prefs.getBool('analyzer_loopback_confirmed') ?? false;
       analyzerLoopbackOutput = prefs.getInt('analyzer_loopback_output') ?? 0;
@@ -718,7 +804,7 @@ class AppSettings extends ChangeNotifier {
     autoSwitchOutput = on;
     notifyListeners();
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _preferences();
       await prefs.setBool('auto_switch_output', on);
     } catch (_) {}
   }
@@ -727,7 +813,7 @@ class AppSettings extends ChangeNotifier {
     statusInDbu = on;
     notifyListeners();
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _preferences();
       await prefs.setBool('status_in_dbu', on);
     } catch (_) {}
   }
@@ -736,7 +822,7 @@ class AppSettings extends ChangeNotifier {
     autoFullscreenEq = on;
     notifyListeners();
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _preferences();
       await prefs.setBool('auto_fullscreen_eq', on);
     } catch (_) {}
   }

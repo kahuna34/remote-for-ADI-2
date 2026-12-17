@@ -1,9 +1,13 @@
+import 'desktop/desktop_popup.dart';
+import 'desktop/desktop_widgets.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../desktop/host_interface.dart';
 import '../easy/easy_layout.dart';
 import '../l10n/l10n.dart';
 import 'theme.dart';
@@ -57,7 +61,7 @@ class EasyColorPicker extends StatelessWidget {
     runSpacing: 4,
     children: [
       if (inherit)
-        ChoiceChip(
+        designChoiceChip(
           key: const ValueKey('easy-color-inherit'),
           label: Text(tr('Layoutfarbe')),
           selected: value == null,
@@ -77,7 +81,7 @@ class EasyColorPicker extends StatelessWidget {
             child: InkWell(
               key: ValueKey('easy-color-${color.name}'),
               onTap: () => onChanged(color),
-              borderRadius: BorderRadius.circular(24),
+              borderRadius: BorderRadius.circular(usesDesktopPopups ? 6 : 24),
               child: Container(
                 width: 44,
                 height: 44,
@@ -85,7 +89,12 @@ class EasyColorPicker extends StatelessWidget {
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     color: easyTileBackground(color),
-                    shape: BoxShape.circle,
+                    shape: usesDesktopPopups
+                        ? BoxShape.rectangle
+                        : BoxShape.circle,
+                    borderRadius: usesDesktopPopups
+                        ? BorderRadius.circular(6)
+                        : null,
                     border: Border.all(
                       color: value == color ? Palette.amber : Palette.muted,
                       width: value == color ? 2 : 1,
@@ -306,6 +315,48 @@ class _EasyTileGridState extends State<EasyTileGrid> {
                       final index = p.index;
                       final child = widget.itemBuilder(context, index);
                       if (widget.onMove == null) return child;
+                      // Maus/Desktop: sofort ziehen; Touch: lange drücken.
+                      if (_immediateDrag) {
+                        return Draggable<_EasyDrag>(
+                          key: ValueKey('easy-drag-$index'),
+                          data: _EasyDrag(this, index),
+                          maxSimultaneousDrags: 1,
+                          dragAnchorStrategy: (draggable, context, position) {
+                            final render =
+                                context.findRenderObject() as RenderBox;
+                            _anchor = render.globalToLocal(position);
+                            return _anchor;
+                          },
+                          onDragStarted: () {
+                            setState(() {
+                              _dragging = index;
+                              _snapTarget = (
+                                original[index].x,
+                                original[index].y,
+                              );
+                            });
+                            _autoScroll = Timer.periodic(
+                              const Duration(milliseconds: 40),
+                              (_) => _scroll(),
+                            );
+                          },
+                          onDragUpdate: (details) =>
+                              _pointer = details.globalPosition,
+                          onDragEnd: (_) => _finish(),
+                          feedback: Material(
+                            elevation: 12,
+                            color: Colors.transparent,
+                            borderRadius: BorderRadius.circular(14),
+                            child: SizedBox(
+                              width: rect(p).width,
+                              height: rect(p).height,
+                              child: Opacity(opacity: 0.9, child: child),
+                            ),
+                          ),
+                          childWhenDragging: const SizedBox.shrink(),
+                          child: child,
+                        );
+                      }
                       return LongPressDraggable<_EasyDrag>(
                         key: ValueKey('easy-drag-$index'),
                         data: _EasyDrag(this, index),
@@ -423,3 +474,10 @@ class _EasySnapPainter extends CustomPainter {
   @override
   bool shouldRepaint(_EasySnapPainter old) => old.target != target;
 }
+
+/// Desktop-Hosts werden mit der Maus bedient: Kacheln lassen sich dort sofort
+/// ziehen, statt erst lange gedrückt zu werden.
+bool get _immediateDrag => easyDesktopPointer;
+
+/// Ob die Oberfläche auf einem Desktop-System (Maus) läuft.
+bool get easyDesktopPointer => hostHasInterface;

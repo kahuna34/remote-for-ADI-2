@@ -6,10 +6,12 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:adi2_remote/protocol/adi2_codec.dart';
+import 'package:adi2_remote/device/adi2_name.dart';
 import 'package:ffi/ffi.dart';
 import 'package:win32/win32.dart';
 
 import 'package:adi2_host/midi_helper_protocol.dart';
+import 'package:adi2_host/windows_pnp.dart';
 
 const _stopWindow = WM_APP + 1;
 
@@ -96,12 +98,24 @@ MidiHelperPorts _ports() => using((arena) {
     [
       for (var id = 0; id < midiInGetNumDevs(); id++)
         if (midiInGetDevCaps(id, input, sizeOf<MIDIINCAPS>()) == 0)
-          MidiHelperPort(id, input.ref.szPname),
+          MidiHelperPort(
+            id,
+            input.ref.szPname,
+            usbName: isAdi2Name(input.ref.szPname)
+                ? WindowsPnp.midiPortName(id, input: true)
+                : null,
+          ),
     ],
     [
       for (var id = 0; id < midiOutGetNumDevs(); id++)
         if (midiOutGetDevCaps(id, output, sizeOf<MIDIOUTCAPS>()) == 0)
-          MidiHelperPort(id, output.ref.szPname),
+          MidiHelperPort(
+            id,
+            output.ref.szPname,
+            usbName: isAdi2Name(output.ref.szPname)
+                ? WindowsPnp.midiPortName(id, input: false)
+                : null,
+          ),
     ],
   );
 });
@@ -123,10 +137,14 @@ class _WinMidi {
   HMIDIIN get input => HMIDIIN(_input.value);
   HMIDIOUT get output => HMIDIOUT(_output.value);
 
-  Future<void> open(String name) async {
+  Future<void> open(String name, {int? inputId, int? outputId}) async {
     final ports = _ports();
-    final ins = ports.inputs.where((p) => p.name == name);
-    final outs = ports.outputs.where((p) => p.name == name);
+    final ins = ports.inputs.where(
+      (p) => p.name == name && (inputId == null || p.id == inputId),
+    );
+    final outs = ports.outputs.where(
+      (p) => p.name == name && (outputId == null || p.id == outputId),
+    );
     if (ins.isEmpty || outs.isEmpty) {
       throw _MidiError(MMSYSERR_BADDEVICEID, 'Port missing');
     }
@@ -337,9 +355,11 @@ Future<void> main(List<String> args) async {
     }
     return;
   }
-  if (args.length != 2 ||
+  if ((args.length != 2 && args.length != 4) ||
       args.first != 'open' ||
-      args[1].contains(RegExp(r'[\r\n]'))) {
+      args[1].contains(RegExp(r'[\r\n]')) ||
+      (args.length == 4 &&
+          (int.tryParse(args[2]) == null || int.tryParse(args[3]) == null))) {
     stdout.writeln('error protocol Expected list or open <portname>');
     await stdout.flush();
     exitCode = 1;
@@ -349,7 +369,11 @@ Future<void> main(List<String> args) async {
   StreamSubscription<String>? commands;
   var opened = false;
   try {
-    await midi.open(args[1]);
+    await midi.open(
+      args[1],
+      inputId: args.length == 4 ? int.parse(args[2]) : null,
+      outputId: args.length == 4 ? int.parse(args[3]) : null,
+    );
     // No await between Start and OK: this must precede all MIDI output lines.
     stdout.writeln('ok ${args[1]}');
     opened = true;

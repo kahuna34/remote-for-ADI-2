@@ -2,13 +2,15 @@
 
 Remote for ADI-2 und Remote for ADI-2 Host
 
-Stand: 2026-11-12. Verantwortlich: Markus Rass
+Stand: 2026-12-15. Verantwortlich: Markus Rass
 
 Kein Konto, keine Werbung, keine Analyse- oder Tracking-Dienste. Die Software übermittelt keine Daten an den Entwickler.
 
 USB-MIDI: Steuerdaten werden nur zwischen App bzw. Host und ADI-2 ausgetauscht.
 
 Host: Für die Verbindung im lokalen Netzwerk werden WebSockets verwendet (Standardport 47321, bei Belegung ein anderer Port). mDNS macht Computername, Host-ID und Port im Netz sichtbar. Kopplung erfolgt per Code und gespeichertem Schlüssel. Steuerdaten bleiben bei dieser Nutzung im lokalen Netz. MIDI und Erstkopplung sind unverschlüsselt; nutze ein vertrauenswürdiges Netz und gib den Host-Port nicht ins Internet frei.
+
+Browser-Verbindung per HTTP im lokalen Netz unverschlüsselt. Standardmäßig wird HTTP verwendet (Port 80, ersatzweise 47322). Die Kopplung erfolgt per Code und gespeichertem Schlüssel. HTTPS mit selbstsigniertem Zertifikat ist optional. Bei aktiviertem Browser-Zugriff veröffentlicht mDNS adi2-host.local (bei Namenskonflikten adi2-host-2.local usw.) und die LAN-IPv4-Adressen im lokalen Netz. QR-Code und Haupt-Link verwenden die LAN-IP; der Netzwerkname ist eine zweite Adresse. Bei Auswahl von Browser im Kopplungsfenster wird der Zugang aktiviert; unter Erweitert kann er ausgeschaltet werden.
 
 Updates: Die automatische Prüfung ist abschaltbar und fragt höchstens einmal täglich api.github.com nach dem neuesten Release. Manuelle Prüfungen sind zusätzlich möglich. GitHub erhält die IP-Adresse und technische HTTP-Anfragedaten (unter anderem den App-User-Agent), keine Gerätewerte oder Kopplungsschlüssel. Ein Download öffnet sich nur auf Knopfdruck im Browser. GitHub-Datenschutzerklärung: https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement
 

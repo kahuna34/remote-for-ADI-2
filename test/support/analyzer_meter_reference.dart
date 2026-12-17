@@ -1,5 +1,7 @@
-// Frozen widget-based meter rendering from before the painter optimization.
-// Used only as a visual reference; changes belong in the production painters.
+// Widget-based visual reference from before the painter optimization.
+// Numeric fields reserve the complete range, independently of live values.
+// Expected clip holds come from the test sequence, independently of ClipHold.
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:adi2_remote/analyzer/analyzer_controller.dart';
 import 'package:adi2_remote/app_settings.dart';
@@ -11,14 +13,16 @@ class ReferenceCompactLevels extends StatelessWidget {
     super.key,
     required this.controller,
     required this.color,
+    required this.clipHeld,
   });
   final AnalyzerController controller;
   final Color color;
+  final ValueListenable<List<bool>> clipHeld;
 
   @override
   Widget build(BuildContext context) => RepaintBoundary(
     child: AnimatedBuilder(
-      animation: controller,
+      animation: Listenable.merge([controller, clipHeld]),
       builder: (context, _) {
         final frame = controller.frame!;
         return Column(
@@ -45,19 +49,27 @@ class ReferenceCompactLevels extends StatelessWidget {
                     child: ReferenceLevelBar(
                       peak: frame.displayPeak[ch],
                       rms: frame.displayRms[ch],
-                      clipped: frame.clipped[ch],
+                      clipped: clipHeld.value[ch],
                       color: color,
                       height: 10,
                     ),
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    '${frame.displayPeak[ch].toStringAsFixed(1)} / ${frame.displayRms[ch].toStringAsFixed(1)}',
-                    key: ValueKey('reference-analyzer-compact-values-$ch'),
-                    style: ts(
-                      14,
-                      height: 1.2,
-                      color: frame.clipped[ch] ? Palette.red : Palette.text,
+                  SizedBox(
+                    width: _sampleSize(
+                      context,
+                      ts(14, height: 1.2),
+                      '-199.9 / -199.9',
+                    ).width.ceilToDouble(),
+                    child: Text(
+                      '${frame.displayPeak[ch].toStringAsFixed(1)} / ${frame.displayRms[ch].toStringAsFixed(1)}',
+                      textAlign: TextAlign.right,
+                      key: ValueKey('reference-analyzer-compact-values-$ch'),
+                      style: ts(
+                        14,
+                        height: 1.2,
+                        color: clipHeld.value[ch] ? Palette.red : Palette.text,
+                      ),
                     ),
                   ),
                 ],
@@ -74,14 +86,16 @@ class ReferenceHorizontalLevels extends StatelessWidget {
     super.key,
     required this.controller,
     required this.color,
+    required this.clipHeld,
   });
   final Color color;
   final AnalyzerController controller;
+  final ValueListenable<List<bool>> clipHeld;
 
   @override
   Widget build(BuildContext context) => RepaintBoundary(
     child: AnimatedBuilder(
-      animation: controller,
+      animation: Listenable.merge([controller, clipHeld]),
       builder: (context, _) {
         final frame = controller.frame!;
         return Column(
@@ -106,7 +120,7 @@ class ReferenceHorizontalLevels extends StatelessWidget {
                         key: ValueKey('reference-analyzer-track-$ch'),
                         peak: frame.displayPeak[ch],
                         rms: frame.displayRms[ch],
-                        clipped: frame.clipped[ch],
+                        clipped: clipHeld.value[ch],
                         color: color,
                         height: 18,
                       ),
@@ -126,16 +140,20 @@ class ReferenceHorizontalLevels extends StatelessWidget {
                                 ),
                                 fit: BoxFit.scaleDown,
                                 alignment: Alignment.centerRight,
-                                child: Text(
-                                  (metric == 0
-                                          ? frame.displayPeak[ch]
-                                          : frame.displayRms[ch])
-                                      .toStringAsFixed(1),
-                                  style: ts(
-                                    18,
-                                    color: frame.clipped[ch]
-                                        ? Palette.red
-                                        : Palette.text,
+                                child: SizedBox.fromSize(
+                                  size: _sampleSize(context, ts(18), '-199.9'),
+                                  child: Text(
+                                    (metric == 0
+                                            ? frame.displayPeak[ch]
+                                            : frame.displayRms[ch])
+                                        .toStringAsFixed(1),
+                                    textAlign: TextAlign.right,
+                                    style: ts(
+                                      18,
+                                      color: clipHeld.value[ch]
+                                          ? Palette.red
+                                          : Palette.text,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -209,4 +227,19 @@ class ReferenceLevelBar extends StatelessWidget {
       ),
     );
   }
+}
+
+Size _sampleSize(BuildContext context, TextStyle style, String text) {
+  final painter = TextPainter(
+    text: TextSpan(
+      text: text,
+      style: DefaultTextStyle.of(context).style.merge(style),
+    ),
+    textDirection: TextDirection.ltr,
+    textScaler: MediaQuery.textScalerOf(context),
+    locale: Localizations.maybeLocaleOf(context),
+  )..layout();
+  final size = painter.size;
+  painter.dispose();
+  return size;
 }

@@ -3,8 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
-/// LSUIElement remains set: hidden hosts and auxiliary processes stay accessory
-/// apps. Only the visible main surface gets a Dock entry.
+/// LSUIElement keeps hidden processes in the menu bar. Every visible host
+/// window, including a separate device/EQ/analyzer process, gets a Dock entry.
 class DesktopActivation {
   static const _channel = MethodChannel('adi2/host_window');
   static void onReopen(Future<void> Function() open) {
@@ -16,9 +16,9 @@ class DesktopActivation {
     }
   }
 
-  static Future<void> present({bool auxiliary = false}) async {
+  static Future<void> present() async {
     if (Platform.isMacOS) {
-      await _channel.invokeMethod<void>('present', {'auxiliary': auxiliary});
+      await _channel.invokeMethod<void>('present');
     }
   }
 

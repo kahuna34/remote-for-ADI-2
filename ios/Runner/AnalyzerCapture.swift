@@ -60,7 +60,8 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
     // iOS meldet den ADI-2 je nach Version als USB-Audio oder als kabelgebundenes
     // Mikrofon (iPhone 15, iOS 27: MicrophoneWired). Entscheidend ist der Name.
     input.portType != .builtInMic &&
-      (input.portName.localizedCaseInsensitiveContains("ADI-2") || input.portName.localizedCaseInsensitiveContains("RME"))
+      (input.portName.range(of: "(^|[^a-z0-9])adi[- ]?2($|[^a-z0-9])",
+        options: [.regularExpression, .caseInsensitive]) != nil)
   }
   private func validRoute() -> Bool { session.currentRoute.inputs.contains(where: isAdi) }
 
@@ -226,19 +227,17 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
       var pending = false
       var queued = [Double]()
       var overflow = false
-      let maxQueuedSamples = Int(format.sampleRate / 4) * 2
+      let captureChannels = format.channelCount >= 6 ? 6 : 2
+      let maxQueuedSamples = Int(format.sampleRate / 4) * captureChannels
       let blockFrames = AVAudioFrameCount(max(1, (format.sampleRate / 60).rounded()))
       input.installTap(onBus: 0, bufferSize: blockFrames, format: format) { [weak self] buffer, _ in
-        guard buffer.format.channelCount >= 2, let channels = buffer.floatChannelData else { return }
+        guard Int(buffer.format.channelCount) >= captureChannels, let channels = buffer.floatChannelData else { return }
         var stereo = [Double]()
-        stereo.reserveCapacity(Int(buffer.frameLength) * 2)
+        stereo.reserveCapacity(Int(buffer.frameLength) * captureChannels)
         for i in 0..<Int(buffer.frameLength) {
-          if buffer.format.isInterleaved {
-            let stride = Int(buffer.format.channelCount)
-            stereo.append(Double(channels[0][i * stride]))
-            stereo.append(Double(channels[0][i * stride + 1]))
-          } else {
-            stereo.append(Double(channels[0][i])); stereo.append(Double(channels[1][i]))
+          for ch in 0..<captureChannels {
+            stereo.append(Double(buffer.format.isInterleaved
+              ? channels[0][i * Int(buffer.format.channelCount) + ch] : channels[ch][i]))
           }
         }
         gate.lock()
@@ -260,7 +259,7 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
           guard let self = self, self.generation == token else { return }
           guard self.validRoute() else { self.stop(); self.sink?(["status": "usbUnavailable"]); return }
           if failed { self.stop(); self.sink?(["status": "captureFailed"]); return }
-          self.sink?(["pcm": pcm, "sampleRate": Int(format.sampleRate), "device": name,
+          self.sink?(["pcm": pcm, "channels": captureChannels, "sampleRate": Int(format.sampleRate), "device": name,
                       "calibrationIdentity": self.calibrationIdentity(name),
                       // Systemlautstärke in Prozent; am ADI-2 per USB meist fest 100.
                       "mediaStreamVolume": self.fixedOutputVolume

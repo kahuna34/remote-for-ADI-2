@@ -2,9 +2,42 @@
 import 'package:adi2_host/host_menu.dart';
 import 'package:adi2_remote/host/host_protocol.dart';
 import 'package:adi2_remote/l10n/l10n.dart';
+import 'package:adi2_remote/desktop/desktop_host_actions.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('physical device selection appears only for multiple MIDI devices', () {
+    const devices = [
+      DesktopHostDevice(id: 'a', label: 'ADI-2 DAC …01'),
+      DesktopHostDevice(id: 'b', label: 'ADI-2/4 Pro SE …02'),
+    ];
+    for (final count in [0, 1, 2]) {
+      final items = buildHostMenu(
+        midiDevices: devices.take(count).toList(),
+        selectedMidiDevice: 'b',
+        switchingDevice: true,
+        version: 'test',
+        windows: false,
+        autostart: false,
+        updatesEnabled: false,
+      );
+      final choices = items.where(
+        (i) =>
+            i.submenu != null &&
+            i.submenu!.items!.any(
+              (child) => child.key?.startsWith('midi:') == true,
+            ),
+      );
+      if (count < 2) {
+        expect(choices, isEmpty);
+        continue;
+      }
+      final entries = choices.single.submenu!.items!;
+      expect(entries.map((i) => i.label), devices.map((d) => d.label));
+      expect(entries.map((i) => i.checked), [false, true]);
+      expect(entries.every((i) => i.disabled), isTrue);
+    }
+  });
   setUp(() {
     final previous = AppLang.instance.language;
     AppLang.instance.language = AppLanguage.de;
@@ -30,6 +63,22 @@ void main() {
     }
   });
 
+  test('Browser access checkbox defaults off and reflects enabled state', () {
+    for (final enabled in [false, true]) {
+      final items = buildHostMenu(
+        browserEnabled: enabled,
+        version: '1.3.1',
+        windows: false,
+        autostart: false,
+        updatesEnabled: false,
+      );
+      expect(
+        items.singleWhere((item) => item.key == 'browser').checked,
+        enabled,
+      );
+    }
+  });
+
   for (final windows in [true, false]) {
     for (final client in [null, 'Mein Smartphone']) {
       for (final device in [null, 'ADI-2 DAC FS (12345678)']) {
@@ -50,6 +99,7 @@ void main() {
           expect(items.map((i) => i.key).whereType<String>(), [
             'pair',
             'devices',
+            'browser',
             'autostart',
             'updates',
             'quit',

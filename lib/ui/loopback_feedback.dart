@@ -1,3 +1,5 @@
+import 'desktop/desktop_popup.dart';
+
 import 'package:flutter/material.dart';
 
 import '../device/adi2_controller.dart';
@@ -40,7 +42,7 @@ Future<bool> confirmLoopbackTakeover(
       .where((o) => occupants.contains(o.address))
       .map((o) => o.name)
       .join(', ');
-  final answer = await showDialog<bool>(
+  final answer = await showDesktopDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
       key: const ValueKey('loopback-takeover-dialog'),

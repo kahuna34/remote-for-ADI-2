@@ -6,7 +6,9 @@ import kotlin.math.*
  * Base-10 IEC band centres/edges; no instrument-class certification implied.
  * Two real biquads, centre gain unity. Double states retain low-band precision.
  */
-internal class AnalyzerBandFilter(centre: Double, ratio: Double, rate: Int) {
+internal interface AnalyzerFilter { fun process(input: Double, channel: Int): Double }
+
+internal class AnalyzerBandFilter(centre: Double, ratio: Double, rate: Int) : AnalyzerFilter {
     private val a1 = DoubleArray(2)
     private val a2 = DoubleArray(2)
     private val z1 = DoubleArray(4)
@@ -48,7 +50,7 @@ internal class AnalyzerBandFilter(centre: Double, ratio: Double, rate: Int) {
         }
         gain = 1 / response
     }
-    fun process(input: Double, channel: Int): Double {
+    override fun process(input: Double, channel: Int): Double {
         var value = input
         for (section in 0..1) {
             val state = section * 2 + channel
@@ -61,17 +63,49 @@ internal class AnalyzerBandFilter(centre: Double, ratio: Double, rate: Int) {
     }
 }
 
+/** Two Butterworth lowpass biquads, lower 16 Hz edge corner, unity DC gain. */
+internal class AnalyzerLowpassFilter(cutoff: Double, rate: Int) : AnalyzerFilter {
+    private val b0 = DoubleArray(2)
+    private val a1 = DoubleArray(2)
+    private val a2 = DoubleArray(2)
+    private val state = DoubleArray(8)
+    init {
+        val g = tan(PI * cutoff / rate)
+        val qs = doubleArrayOf(0.541196100146197, 1.306562964876377)
+        for (i in 0..1) {
+            val denominator = 1 + g / qs[i] + g * g
+            b0[i] = g * g / denominator
+            a1[i] = 2 * (g * g - 1) / denominator
+            a2[i] = (1 - g / qs[i] + g * g) / denominator
+        }
+
+    }
+    override fun process(input: Double, channel: Int): Double {
+        var value = input
+        for (section in 0..1) {
+            val i = channel * 4 + section * 2
+            val scaled = value * b0[section]
+            val output = scaled + state[i]
+            state[i] = 2 * scaled - a1[section] * output + state[i + 1]
+            state[i + 1] = scaled - a2[section] * output
+            value = output
+        }
+        return value
+    }
+}
+
 internal class AnalyzerFilterBank(val rate: Int, val bandsPerOctave: Int) {
-    val count = 29 * bandsPerOctave / 3 + 1
-    private val filters = Array(count) {
-        AnalyzerBandFilter(centre(it, bandsPerOctave), 10.0.pow(0.15 / bandsPerOctave), rate)
+    val count = 31 * bandsPerOctave / 3 + 2
+    private val filters = Array<AnalyzerFilter>(count) {
+        if (it == 0) AnalyzerLowpassFilter(dcCutoff(bandsPerOctave), rate)
+        else AnalyzerBandFilter(centre(it, bandsPerOctave), 10.0.pow(0.15 / bandsPerOctave), rate)
     }
     private val left = DoubleArray(count)
     private val right = DoubleArray(count)
     private val quadratureLeft = DoubleArray(count)
     private val quadratureRight = DoubleArray(count)
     private val allpass = DoubleArray(count) {
-        val t = tan(PI * centre(it, bandsPerOctave) / rate)
+        val t = tan(PI * (if (it == 0) dcCutoff(bandsPerOctave) else centre(it, bandsPerOctave)) / rate)
         (t - 1) / (t + 1)
     }
     private val alpha = 1 - exp(-1 / (rate * 0.005))
@@ -79,7 +113,7 @@ internal class AnalyzerFilterBank(val rate: Int, val bandsPerOctave: Int) {
         for (i in 0 until count) {
             val vl = filters[i].process(l, 0)
             val vr = filters[i].process(r, 1)
-            // Centre quadrature removes 2*f detector ripple, especially at 25 Hz,
+            // Centre quadrature removes 2*f detector ripple, especially at 16 Hz,
             // while retaining the same short 5 ms integration at every frequency.
             val ql = allpass[i] * vl + quadratureLeft[i]
             val qr = allpass[i] * vr + quadratureRight[i]
@@ -89,9 +123,14 @@ internal class AnalyzerFilterBank(val rate: Int, val bandsPerOctave: Int) {
             right[i] += alpha * ((vr * vr + qr * qr) / 2 - right[i])
         }
     }
-    fun levels() = DoubleArray(count) { analyzerDb(sqrt(2 * max(left[it], right[it]))) }
+    fun levels() = DoubleArray(count) {
+        analyzerDb(sqrt(max(0.0, max(
+            (if (it == 0) 1 else 2) * left[it],
+            (if (it == 0) 1 else 2) * right[it]))))
+    }
     companion object {
-        fun centre(index: Int, bandsPerOctave: Int) = 1000 * 10.0.pow((index * 3.0 / bandsPerOctave - 16) / 10)
+        fun centre(index: Int, bandsPerOctave: Int) = if (index == 0) 0.0 else 1000 * 10.0.pow(((index - 1) * 3.0 / bandsPerOctave - 18) / 10)
+        fun dcCutoff(bandsPerOctave: Int) = centre(1, bandsPerOctave) / 10.0.pow(0.15 / bandsPerOctave)
     }
 }
 

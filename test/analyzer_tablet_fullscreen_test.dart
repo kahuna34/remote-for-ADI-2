@@ -191,7 +191,7 @@ void main() {
           );
           expect(
             find.byType(AnalyzerChoices<AnalyzerBandResolution>),
-            findsOneWidget,
+            findsNothing,
           );
           final tool = find.byType(AnalyzerChoices<AnalyzerView>);
           expect(tool, findsOneWidget);
@@ -249,20 +249,11 @@ void main() {
           await tester.pump();
           expect(tester.widget<OutlinedButton>(resetButton).onPressed, isNull);
           for (final label in ['1/3', '1/6', '1/12']) {
-            final option = find.text(label);
-            expect(option, findsOneWidget);
-            // Spectrum steht in der Zeile mit Zahnrad/Vollbild; die
-            // Bandauflösung folgt direkt darunter.
-            expect(
-              tester.getRect(option).top,
-              lessThanOrEqualTo(tester.getRect(tool).bottom + 16),
-            );
+            expect(find.text(label), findsNothing);
           }
-          await tester.tap(find.text('1/12'));
-          await tester.pumpAndSettle();
           expect(
             AppSettings.instance.analyzerBandResolution,
-            AnalyzerBandResolution.twelfth,
+            AnalyzerBandResolution.third,
           );
           await tester.tap(ballistics);
           await tester.pumpAndSettle();

@@ -3,6 +3,38 @@ import 'package:adi2_remote/protocol/adi2_codec.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('Round 26: mixed RME MIDI inputs and outputs exclude MADI and UFX', () {
+    const rejected = [
+      'HDSPe MADI FX',
+      'HDSPe FX MADI2 MIDI',
+      'MADI 2',
+      'UFX III',
+      'Fireface UFX III MIDI',
+    ];
+    const accepted = [
+      'ADI-2/4 Pro EX',
+      '2- ADI-2/4 Pro SE',
+      'ADI-2 Pro',
+      'ADI-2 DAC',
+      'MIDIIN2 (ADI-2 Pro)',
+      'adi2 Pro',
+      'ADI 2 DAC',
+    ];
+    final ports = [
+      for (final name in [...rejected, ...accepted]) MidiHelperPort(0, name),
+    ];
+    expect(
+      MidiHelperPorts.parse(MidiHelperPorts(ports, ports).encode()).candidates,
+      accepted,
+    );
+    for (final port in ports) {
+      expect(
+        MidiHelperPorts([port], [port]).candidates,
+        accepted.contains(port.name) ? [port.name] : isEmpty,
+      );
+    }
+  });
+
   test('hex preserves all byte values, leading zeros and upper case', () {
     final bytes = List.generate(256, (i) => i);
     final line = encodeMidiLine(bytes);

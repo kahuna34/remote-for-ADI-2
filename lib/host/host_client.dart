@@ -1,29 +1,45 @@
+import 'host_midi_result.dart';
+import 'host_devices.dart';
+export 'host_devices.dart';
+
 import 'dart:async';
 
 import 'host_analyzer_protocol.dart';
 
 import 'dart:convert';
-import 'dart:io';
+
+import 'host_socket.dart';
 
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'host_protocol.dart';
 import 'host_player_protocol.dart';
 import '../media/now_playing.dart';
 
 class HostCredentials {
-  const HostCredentials(this.host, this.deviceId, this.key);
+  const HostCredentials(
+    this.host,
+    this.deviceId,
+    this.key, {
+    this.targetDevice,
+  });
   final HostEndpoint host;
   final String deviceId, key;
+  final String? targetDevice;
+  HostCredentials forDevice(String id) =>
+      HostCredentials(host, deviceId, key, targetDevice: id);
   Map<String, dynamic> toJson() => {
     'host': host.toJson(),
     'deviceId': deviceId,
     'key': key,
+    if (targetDevice != null) 'targetDevice': targetDevice,
   };
   factory HostCredentials.fromJson(Map<String, dynamic> j) => HostCredentials(
     HostEndpoint.fromJson(j['host'] as Map<String, dynamic>),
     j['deviceId'] as String,
     j['key'] as String,
+    targetDevice: j['targetDevice'] as String?,
   );
 }
 
@@ -42,6 +58,8 @@ class HostClient extends ChangeNotifier {
     : _connectSocket = connectSocket ?? _connectHostSocket;
   final HostSocketConnector _connectSocket;
   final packets = StreamController<Uint8List>.broadcast(sync: true);
+  final midiResults = StreamController<HostMidiResult>.broadcast(sync: true);
+  bool midiResultsAvailable = false;
   final analyzerEvents = StreamController<Map<String, dynamic>>.broadcast(
     sync: true,
   );
@@ -105,6 +123,121 @@ class HostClient extends ChangeNotifier {
   int _generation = 0;
   bool get connected => _envelope != null;
   String? deviceName, error;
+  bool deviceChanging = false;
+  bool? _deviceConnected;
+  bool get deviceConnected =>
+      connected &&
+      !deviceChanging &&
+      !needsDeviceSelection &&
+      _deviceConnected != false;
+  List<HostDevice> devices = const [];
+  String? selectedDevice;
+  final _deviceChoices = <String, String>{};
+  bool _hasDeviceList = false;
+  bool _deviceStateAvailable = false;
+  String? _routeDevice, _pendingDevice;
+
+  /// The host's legacy default route is not a user choice.
+  bool get needsDeviceSelection =>
+      _hasDeviceList &&
+      selectedDevice == null &&
+      credentials?.targetDevice == null;
+
+  String _choiceKey(String hostId) => 'host_device_choice_v1.$hostId';
+
+  Future<void> _rememberDevice(String id) async {
+    final hostId = credentials!.host.id;
+    _deviceChoices[hostId] = id;
+    if (credentials!.targetDevice != null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_choiceKey(hostId), id);
+    } catch (_) {
+      // A storage failure must not interrupt the authenticated session.
+    }
+  }
+
+  void selectDevice(String id) {
+    if (!connected ||
+        deviceChanging ||
+        selectedDevice == id ||
+        !devices.any((d) => d.id == id && d.connected)) {
+      return;
+    }
+    selectedDevice = id;
+    unawaited(_rememberDevice(id));
+    deviceRevision++;
+    _syncDeviceRoute(refresh: _deviceStateAvailable);
+    notifyListeners();
+  }
+
+  void _syncDeviceRoute({bool refresh = false}) {
+    final target = selectedDevice;
+    if (!_hasDeviceList || target == null || !connected) return;
+    if (_routeDevice == target && !refresh) return;
+    deviceChanging = true;
+    if (_pendingDevice == target) return;
+    _pendingDevice = target;
+    send('select_device', {'targetDevice': target});
+  }
+
+  void _requestDeviceState() {
+    if (!_deviceStateAvailable || !deviceConnected || selectedDevice == null) {
+      return;
+    }
+    send('device_state', {
+      'targetDevice': selectedDevice,
+      'deviceEpoch': _deviceEpoch,
+    });
+  }
+
+  bool _isCurrentDeviceData(Map<String, dynamic> data) =>
+      deviceConnected &&
+      (data['targetDevice'] == null ||
+          data['targetDevice'] == selectedDevice) &&
+      (data['deviceEpoch'] == null || data['deviceEpoch'] == _deviceEpoch);
+
+  void _readDevices(Map<String, dynamic> data) {
+    if (data['selectedDevice'] is String) {
+      _routeDevice = data['selectedDevice'] as String;
+    }
+    if (data['devices'] != null) {
+      _hasDeviceList = true;
+      devices = HostDevice.decode(data['devices']);
+      final previous = selectedDevice;
+      final pinned = credentials!.targetDevice;
+      final preferred = pinned ?? _deviceChoices[credentials!.host.id];
+      if (pinned != null) {
+        selectedDevice = pinned;
+      } else if (preferred != null) {
+        final remembered = devices
+            .where((d) => d.id == preferred && d.connected)
+            .firstOrNull;
+        selectedDevice = remembered?.id;
+      } else {
+        final available = devices.where((d) => d.connected).toList();
+        selectedDevice = available.length == 1 ? available.single.id : null;
+      }
+      if (preferred == null && selectedDevice != null) {
+        unawaited(_rememberDevice(selectedDevice!));
+      }
+      if (connected && previous != selectedDevice) deviceRevision++;
+      if (selectedDevice == null) {
+        deviceChanging = false;
+        _pendingDevice = null;
+      }
+    }
+  }
+
+  int deviceRevision = 0;
+  int? _deviceEpoch;
+  (String, int)? _lastDevice;
+  bool _recordDeviceEpoch(String hostId, int? epoch) {
+    final old = _lastDevice;
+    _lastDevice = epoch == null ? null : (hostId, epoch);
+    return old != null && old.$1 == hostId && old.$2 != epoch;
+  }
+
   HostCredentials? credentials;
   String? get hostName => credentials?.host.name;
 
@@ -146,6 +279,7 @@ class HostClient extends ChangeNotifier {
           name: hello['name'] as String,
           address: host.address,
           port: host.port,
+          secure: host.secure,
         ),
         deviceId,
         reply['key'] as String,
@@ -161,6 +295,12 @@ class HostClient extends ChangeNotifier {
     credentials = value;
     error = null;
     final generation = _generation;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_choiceKey(value.host.id));
+      if (saved != null) _deviceChoices[value.host.id] = saved;
+    } catch (_) {}
+    if (generation != _generation) return;
     final ready = Completer<void>();
     _pendingConnection = ready;
     WebSocket? socket;
@@ -182,6 +322,38 @@ class HostClient extends ChangeNotifier {
             final message = decodeHostMessage(frame);
             if (_envelope != null) {
               final data = _envelope!.open(message);
+              if (data['type'] == 'device_missing') {
+                _deviceConnected = false;
+                deviceChanging = false;
+                deviceName = null;
+                _deviceEpoch = data['deviceEpoch'] as int?;
+                deviceRevision++;
+                notifyListeners();
+              }
+              if (data['type'] == 'devices') {
+                _readDevices(data);
+                _syncDeviceRoute();
+                notifyListeners();
+              }
+              if (data['type'] == 'device_changing' ||
+                  data['type'] == 'device_changed') {
+                _readDevices(data);
+                deviceChanging =
+                    data['type'] == 'device_changing' ||
+                    (_hasDeviceList &&
+                        selectedDevice != null &&
+                        selectedDevice != _routeDevice);
+                if (!deviceChanging) _pendingDevice = null;
+                _deviceConnected = !deviceChanging;
+                _deviceEpoch = data['deviceEpoch'] as int?;
+                _recordDeviceEpoch(value.host.id, _deviceEpoch);
+                deviceName = deviceChanging
+                    ? null
+                    : data['deviceName'] as String;
+                deviceRevision++;
+                notifyListeners();
+                if (data['type'] == 'device_changed') _requestDeviceState();
+              }
               if (data['type'] == 'player_state' &&
                   playerAvailable &&
                   _playerSubscribed) {
@@ -193,13 +365,25 @@ class HostClient extends ChangeNotifier {
                   debugPrint('Player-Status verworfen: $e');
                 }
               }
+              if (data['type'] == 'analyzer_stopped') {
+                _analyzerStops.remove(data['requestId'])?.complete();
+              }
               if (data['type'] == 'analyzer_metadata' ||
                   data['type'] == 'analyzer_frame' ||
                   data['type'] == 'analyzer_error') {
-                if (data['type'] == 'analyzer_frame') analyzerFramesReceived++;
-                analyzerEvents.add(data);
+                if (_isCurrentDeviceData(data)) {
+                  if (data['type'] == 'analyzer_frame') {
+                    analyzerFramesReceived++;
+                  }
+                  analyzerEvents.add(data);
+                }
               }
-              if (data['type'] == 'midi') packets.add(decodeMidi(data['data']));
+              if (data['type'] == 'midi' && _isCurrentDeviceData(data)) {
+                packets.add(decodeMidi(data['data']));
+              }
+              if (data['type'] == 'midi_result') {
+                midiResults.add(HostMidiResult.decode(data));
+              }
               if (data['type'] == 'usb_missing' ||
                   data['type'] == 'usb_busy' ||
                   data['type'] == 'revoked') {
@@ -219,6 +403,17 @@ class HostClient extends ChangeNotifier {
               socket!.add(
                 jsonEncode({
                   'type': 'auth',
+                  'deviceSwitchVersion': 1,
+                  'deviceSelectionVersion': 1,
+                  if (value.targetDevice ?? _deviceChoices[value.host.id]
+                      case final String target) ...{
+                    'targetDevice': target,
+                    'targetProof': hostMac(value.key, [
+                      'device',
+                      ...context!,
+                      target,
+                    ]),
+                  },
                   'deviceId': value.deviceId,
                   'nonce': context!.last,
                   'proof': hostMac(value.key, ['client', ...context!]),
@@ -231,12 +426,24 @@ class HostClient extends ChangeNotifier {
               )) {
                 throw const FormatException('Host-Nachweis ungueltig');
               }
+              _readDevices(message);
+              _deviceConnected = message['deviceConnected'] != false;
               deviceName = message['deviceName'] as String;
+              _deviceEpoch = message['deviceEpoch'] as int?;
+              // A switch during a network outage must also clear the old
+              // controller, even if both devices have the same port name.
+              if (_recordDeviceEpoch(value.host.id, _deviceEpoch)) {
+                deviceRevision++;
+              }
+              deviceChanging = false;
+              midiResultsAvailable = message['midiResultVersion'] == 1;
+              _deviceStateAvailable = message['deviceStateVersion'] == 1;
               analyzerVersion = negotiateHostAnalyzerVersion(
                 message['analyzerVersion'],
               );
               analyzerAvailable = analyzerVersion > 0;
               playerAvailable =
+                  !kIsWeb &&
                   negotiateHostPlayerVersion(message['playerVersion']) > 0;
               analyzerPlatform = message['analyzerPlatform'] as String?;
               _envelope = HostEnvelope(
@@ -244,10 +451,15 @@ class HostClient extends ChangeNotifier {
                 outgoing: 'client',
                 incoming: 'server',
               );
+              _syncDeviceRoute();
+              // Initialize controller listeners before the host's snapshot can
+              // arrive, including the saved route on a fresh page load.
+              if (_deviceStateAvailable && deviceConnected) deviceRevision++;
               _startHeartbeat();
               _startSilenceWatch(message['alive'] == true);
               ready.complete();
               notifyListeners();
+              _requestDeviceState();
             } else {
               throw FormatException('${message['type']}');
             }
@@ -321,6 +533,24 @@ class HostClient extends ChangeNotifier {
   /// drosselt damit, wenn Bilder sich im WLAN stauen.
   int analyzerFramesReceived = 0;
 
+  int _analyzerStopSerial = 0;
+  final _analyzerStops = <int, Completer<void>>{};
+
+  /// Local device-window switches wait for native capture teardown before
+  /// opening another route. Other subscribers keep their shared recording.
+  Future<void> stopAnalyzerAndWait() async {
+    if (!connected || !analyzerAvailable) return;
+    final request = ++_analyzerStopSerial;
+    final done = Completer<void>();
+    _analyzerStops[request] = done;
+    send('analyzer_stop', {'requestId': request});
+    try {
+      await done.future.timeout(const Duration(seconds: 5));
+    } finally {
+      _analyzerStops.remove(request);
+    }
+  }
+
   void _sendHeartbeat() => send('heartbeat', {'af': analyzerFramesReceived});
 
   void setForeground(bool value) {
@@ -334,6 +564,11 @@ class HostClient extends ChangeNotifier {
   }
 
   void send(String type, [Map<String, dynamic> payload = const {}]) {
+    if (_hasDeviceList &&
+        (needsDeviceSelection || deviceChanging) &&
+        (type == 'midi' || type == 'analyzer_start')) {
+      return;
+    }
     if (type == 'analyzer_start') analyzerFramesReceived = 0;
     final envelope = _envelope, socket = _socket;
     if (envelope == null || socket == null) return;
@@ -344,7 +579,13 @@ class HostClient extends ChangeNotifier {
     }
   }
 
-  void sendMidi(Uint8List bytes) => send('midi', {'data': base64Encode(bytes)});
+  void sendMidi(Uint8List bytes) {
+    if (deviceChanging || !deviceConnected) return;
+    send('midi', {
+      'data': base64Encode(bytes),
+      if (_deviceEpoch != null) 'deviceEpoch': _deviceEpoch,
+    });
+  }
 
   void _lost(String why) {
     // Im Logcat sichtbar (auch Release), damit Abbrüche nachvollziehbar sind.
@@ -376,10 +617,24 @@ class HostClient extends ChangeNotifier {
     _subscription = null;
     _socket?.close();
     _socket = null;
+    for (final done in _analyzerStops.values) {
+      done.completeError(StateError('Analyzer connection closed'));
+    }
+    _analyzerStops.clear();
+    _deviceConnected = null;
     deviceName = null;
+    devices = const [];
+    _hasDeviceList = false;
+    _deviceStateAvailable = false;
+    _routeDevice = null;
+    _pendingDevice = null;
+    selectedDevice = null;
+    deviceChanging = false;
+    _deviceEpoch = null;
     if (!preservePresentation) _clearPlayer();
     _playerSubscribed = false;
     analyzerAvailable = false;
+    midiResultsAvailable = false;
     analyzerVersion = 0;
     analyzerPlatform = null;
     notifyListeners();
@@ -398,6 +653,7 @@ class HostClient extends ChangeNotifier {
   void dispose() {
     disconnect();
     packets.close();
+    midiResults.close();
     analyzerEvents.close();
     super.dispose();
   }

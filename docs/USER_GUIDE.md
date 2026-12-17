@@ -1,6 +1,6 @@
 # Remote for ADI-2 — User guide
 
-Version **1.3.0 (10)** · [Project overview](../README.md) · [Deutsch](BENUTZERHANDBUCH.md)
+Version **1.4.0 (12)** · [Project overview](../README.md) · [Deutsch](BENUTZERHANDBUCH.md)
 
 This guide describes the current app. Controls depend on the selected model and values reported by the device. Screenshots show Android devices and the English interface. The app has been tested with all supported ADI-2 models on an Android smartphone and an Android tablet, and with the ADI-2 DAC on a Mac, also through the host. Player integration uses the active media session on Android, Apple Music on iPhone and the computer player through a host.
 
@@ -75,7 +75,7 @@ When the ADI-2 is connected by USB to a Mac or Windows PC, **Remote for ADI-2 Ho
 
 ### Installing and starting the host
 
-On Windows, run **Remote-for-ADI-2-Host-Windows-Setup-1.3.0.exe**. The host installs for your user account only and needs no administrator rights. Start it at the end of setup or any time from the Start menu (**All apps → Remote for ADI-2 Host**). Remove it under **Settings → Apps → Installed apps**; the uninstaller asks whether settings and pairings should be deleted too. On a Mac, drag the app into Applications; remove it by deleting it from Applications.
+On Windows, run **Remote-for-ADI-2-Host-Windows-Setup-1.4.0.exe**. The host installs for your user account only and needs no administrator rights. Start it at the end of setup or any time from the Start menu (**All apps → Remote for ADI-2 Host**). Remove it under **Settings → Apps → Installed apps**; the uninstaller asks whether settings and pairings should be deleted too. On a Mac, drag the app into Applications; remove it by deleting it from Applications.
 
 A normal start opens the interface. The icon appears in the Mac menu bar or the Windows notification area, possibly behind the ^ arrow. Left-click opens the interface; right-click opens the menu. Closing the window hides it; the host and existing smartphone connections keep running. Starting the program again brings the running interface forward. Autostart opens no window. **Exit** in the icon menu quits the program.
 
@@ -102,6 +102,18 @@ On Windows, the host detects devices being connected or disconnected and opens e
 
 For **Remote for ADI-2 Host**, pairing and local network privacy, see the [privacy policy](../PRIVACY.md).
 
+### Multiple ADI-2 devices
+
+Several ADI-2 devices can be connected to one host at the same time. The **Choose device** start window offers **Remember selection**. Each device can have its own window. Use the device dropdown in the header to switch devices or choose **Open in new window…**; devices are also available from the menu bar or tray menu. After pairing, the app and browser let you choose the device to control.
+
+With a window open, the host also appears in the Dock or taskbar. Closing the window keeps it running through the menu bar or tray.
+
+### Browser access
+
+On the host, choose **Pair client… → Browser**. The window shows short addresses using the host’s IP address and **adi2-host.local**, a 6-digit code and a QR code. Open the address in a browser, or scan the QR code, then enter the code and select the ADI-2 after pairing.
+
+At widths of **1000 px or more**, the browser uses the desktop interface; narrower windows use the mobile interface. Choose **Automatic / Desktop / Phone** to override the layout. The connection uses **HTTP (unencrypted) on the local network**; optional **HTTPS** is available under **Advanced**. Use a trusted local network. Some Android browsers cannot resolve **.local** names; use the displayed IP address instead.
+
 ### Pairing and connecting
 
 1. Choose **Pair client…** on the host.
@@ -114,11 +126,11 @@ The app then connects to this host automatically on every start. A direct USB co
 
 ### Desktop views and windows
 
-The header buttons switch the view:
+The **Desktop / Compact** selector in the header switches the layout. **App settings → Desktop Design** offers the same choice; **Off: Compact** selects the compact layout. The Linux **Compact** option uses the same name. The header also provides these view options:
 
 - **Desktop view** shows device controls with an **Additional panel** for EQ, analyzer, status or player.
 - **Device only** hides the additional panel. Outputs are tabs at the top; EQ and status remain accessible through navigation.
-- **Compact view** arranges controls like a smartphone. The interface scales uniformly with the window size.
+- **Compact** arranges controls like a smartphone. The interface scales uniformly with the window size.
 
 The choice is saved and can also be changed in App settings. The analyzer and player buttons in the header each open a separate window. When the analyzer is in its own window, the main window shows a placeholder. Window size and position are saved.
 
@@ -138,25 +150,23 @@ Player state and commands use the authenticated, encrypted local host connection
 
 ### Behaviour through the host
 
-The first authenticated client opens USB MIDI; all connected clients share this port. The host releases it three seconds after the last client disconnects. One shared query cycle forwards the device responses and changes from other clients or the RME software to every connected app. Volume therefore appears almost immediately, EQ and other values after about one second; the EQ graph glides to the new state.
+The first authenticated client for a device opens its USB MIDI connection; clients controlling that device share the port. The host releases it three seconds after the last client disconnects. One shared query cycle forwards the device responses and changes from other clients or the RME software to every connected app. Volume therefore appears almost immediately, EQ and other values after about one second; the EQ graph glides to the new state.
 
 Through the host, volume rises only while the app is in the foreground and keeps signalling the host, and never faster than the volume ramp. If the connection drops or the app goes to the background, that app’s increase stops and nothing is caught up later; other connected apps keep their own grants. All clients share the same maximum rise rate per output. Lowering, muting and Dim always work immediately. Device setups and factory settings cannot be loaded through the host, because they could raise volumes unnoticed.
 
-The **analyzer through the host** is available in compact view, full screen and the tablet extra panel. The computer captures ADI-2 USB recording channels **1/2** and computes spectra, bands and levels. The app receives compact analysis values only; PCM stays on the computer and is never saved. Capture runs only while at least one connected app visibly uses the analyzer. Multiple clients and different band resolutions are supported. Loopback is still configured over MIDI.
+The **analyzer through the host** is available in compact view, full screen and the tablet extra panel. The computer captures the selected ADI-2 USB recording pair and computes spectra, bands and levels. The app receives compact analysis values only; PCM stays on the computer and is never saved. Capture runs only while at least one connected app visibly uses the analyzer. Multiple clients and different band resolutions are supported. Loopback is still configured over MIDI.
 
-On Mac, grant microphone access to **Remote for ADI-2 Host** when first using its analyzer. If denied, open **System Settings → Privacy & Security → Microphone → Allow Remote for ADI-2 Host**, then select **Try again** in the analyzer; restart the host if necessary. On Windows, enable **Settings → Privacy (or Privacy & security) → Microphone → Allow desktop apps to access your microphone**. Without an unambiguous ADI-2 capture input, the app shows an error. Windows uses the device’s shared capture format; channels 1/2 must be available and the sample rate must be at least 40 kHz.
+On Mac, grant microphone access to **Remote for ADI-2 Host** when first using its analyzer. If denied, open **System Settings → Privacy & Security → Microphone → Allow Remote for ADI-2 Host**, then select **Try again** in the analyzer; restart the host if necessary. On Windows, enable **Settings → Privacy (or Privacy & security) → Microphone → Allow desktop apps to access your microphone**. Without an unambiguous ADI-2 capture input, the app shows an error. Windows uses the device’s shared capture format; the selected channel pair must be available and the sample rate must be at least 40 kHz.
 
 **The app’s calibration test tone and analyzer self-test require a direct USB connection.** An external reference tone and manual level calibration remain available through a Mac or Windows host. A Linux host needs no calibration: capture is bit-perfect and calibration offsets are not applied. Measurement takes about three seconds through the host; offsets belong to the capture computer and ADI-2. Ballistics, Peak hold including the long-press reset, and loopback selection remain available.
 
 ## Linux
 
-**Remote for ADI-2** on Linux combines device controls and host in one program. The AppImage is for **x86_64** Linux PCs, such as Linux Mint 22 / Ubuntu 24.04. Download it, make it executable and start it: [Linux installation](install/linux.md).
+**Remote for ADI-2** on Linux combines device controls and host in one program. The AppImage and Debian package (.deb) are for **x86_64** Linux PCs, such as Linux Mint 22 / Ubuntu 24.04. Install the Debian package and start from the menu, or make the AppImage executable and start it: [Linux installation](install/linux.md).
 
 Connect the ADI-2 by USB and enable **MIDI Control → ON**. A normal start opens the interface; closing the window keeps the program running in the tray. Right-click the icon for **Open interface**, **Pair client…**, autostart and **Exit**. Autostart runs only in the background. Smartphone pairing and host-to-host control work as described in the [host chapter](#control-through-a-computer-host).
 
-The analyzer captures ADI-2 USB channels **1/2** through **PipeWire/PulseAudio**. To compare with the device display, select **post FX** loopback, Bars and **1/3 octave**. **post −6 dB** reads 6 dB lower. Capture is bit-perfect; Linux needs no calibration and does not offer it. The local desktop frame rate can be set to **30 / 60 fps**. Player control uses **MPRIS** and requires a player supporting that interface, such as VLC.
-
-**App settings → Test signals** is available only in the Linux main window when connected to the local host. It provides **Sine**, **Third-octave steps**, **Logarithmic sweep**, **pink and white noise**, and **1 kHz level steps**. Choose signal, level and channel, check the displayed preparations and start playback; **Stop** ends it. Output goes over USB to the local ADI-2. Begin at a low listening volume; test signals can be loud. Leaving the page ends playback. This generator is unavailable through another host or on Mac, Windows or smartphones.
+The analyzer captures the selected ADI-2 USB pair through **PipeWire/PulseAudio**. To compare with the device display, select **post FX** loopback, Bars and **1/3 octave**. **post −6 dB** reads 6 dB lower. Capture is bit-perfect; Linux needs no calibration and does not offer it. The local desktop frame rate can be set to **30 / 60 fps**. Player control uses **MPRIS** and requires a player supporting that interface, such as VLC.
 
 ## Outputs
 
@@ -197,13 +207,17 @@ Use **Bal** to move balance left or right. Holding the balance value in the stan
 
 Linked volume changes use the same dB difference for each linked output, rather than forcing identical absolute settings. Select at least two outputs. Each output limit still applies. Recall restores its own output without following the link. Lock is a device parameter; Recall, linking, rise speed and limits are stored by the app per model. ADI-2 Pro and ADI-2 Pro EX share these volume options. ADI-2/4 Pro SE and ADI-2/4 Pro EX also share their volume options. DAC has separate storage.
 
+### Updated controls
+
+Analyzer sources show the USB pair and its current assignment, for example **5/6 · Phones 3/4 post**. On Pro models, **Phones 1/2** follows **Line Out** for source, loopback and DA filter. **ADAT 3/4** is available only for **Phones 3/4** on supported models. The **Input** tab groups the supported phono controls in a **RIAA** section; the **Limit** section at the volume fader gives access to volume protection.
+
 ### Output settings in detail
 
 **Settings** opens parameters for the selected output. Together with the main buttons, the following overview covers its sound and level settings.
 
 | Setting | Effect and use |
 | --- | --- |
-| Source | Selects the input signal played by this output. Pro models offer **Auto**, **AES**, **SPDIF**, **Analog**, **USB 1/2**, **USB 3/4** depending on model; ADI-2/4 Pro EX also offers **ADAT 3/4**. **same as Line** means the source is shared with Line. |
+| Source | Selects the input signal played by this output. Pro models offer **Auto**, **AES**, **SPDIF**, **Analog**, **USB 1/2**, **USB 3/4** depending on model; ADI-2/4 Pro EX also offers **ADAT 3/4** for Phones 3/4 only. **same as Line** means the source is shared with Line. |
 | Ref Level | Sets the analog reference level or headphone power range **IEM**, **Lo-Power** or **Hi-Power**, where available. A higher range can deliver more output voltage at the same volume setting. |
 | Auto Ref Level | Lets the device choose the reference range. **Auto** in the reference selector enables this function; a manual choice disables it. |
 | Volume / Balance | Volume adjusts overall level; Balance adjusts the left/right ratio. **C** means centre. |
@@ -508,15 +522,17 @@ To capture an output's sound with its processing:
 
 ### Example: feeding the analyzer
 
-The app analyzer reads only **USB 1/2**. On DAC, choose the shared **post FX** source; on Pro / 2/4, choose **post FX** and **USB target → 1/2** for the output to inspect, or use the analyzer's source/loopback selector. Play a signal through the selected output source. Routing to 3/4 or 5/6 does not feed the app analyzer. Level calibration also requires the complete checklist and rules in the Analyzer chapter.
+The analyzer source selector shows available USB pairs and their assignments. On DAC, choose the shared **post FX** source. On Pro / 2/4, choose **post FX** and the matching USB pair for the output you want to inspect. Play a signal through that output’s selected source. For level calibration, also follow the full checklist and rules in the analyzer chapter.
 
 ## EQ and fullscreen graph
 
 Use EQ to shape an output or analog input frequency response and save useful curves.
 
-Open **EQ** for an output or **Equalizer (input)**. The top selector chooses a device preset or the available manual/temporary/filter entries. The switch enables the EQ. **Dual EQ** allows separate left/right editing; choose **Left** or **Right**. Without Dual EQ, the shared EQ is edited.
+Open **EQ** for an output or **Equalizer (input)**. The top selector chooses a device preset or the available manual/temporary/filter entries. The switch enables the EQ. **Dual EQ** allows separate left/right editing; choose **Left** or **Right**. Without Dual EQ, the shared EQ is edited and both channel buttons remain dimmed. Only the selected channel is highlighted when Dual EQ is on.
 
 Select bands **1–5**, **Bass** or **Treble**. Drag graph points horizontally for frequency and vertically for gain. Use the selected band's controls for **Gain**, **Frequency**, **Q** and the offered filter types (**Peak**, shelf, high-pass or low-pass as applicable). **Include bass/treble in curve** changes the drawn response; the bass/treble processing switch is a separate control. **Clear** asks to reset the EQ. **Save as preset** stores it in a chosen device slot and overwrites that slot after confirmation. After saving on the live page, the app automatically selects the saved preset for this channel.
+
+**Load B/T with preset** (in the preset picker; on the desktop next to the device presets or in the **Presets** card, with an ⓘ explanation) is the per-output device setting: on also applies the preset's Bass and Treble when a preset is loaded, off leaves Bass and Treble unchanged.
 
 The graph's fullscreen icon opens the larger editor. With **Automatically show EQ graph fullscreen in landscape** enabled, rotating a smartphone with an open EQ graph can enter fullscreen automatically. Changes in the live EQ page are sent to the device; storing a preset is a separate operation.
 
@@ -761,9 +777,9 @@ Choose **Analyzer** under **Display below the header**, or use the tablet’s la
 
 ### Platforms and limitations
 
-The **analyzer through the host** is available in compact view, full screen and the tablet extra panel. The computer captures ADI-2 USB recording channels **1/2** and computes spectra, bands and levels. The app receives compact analysis values only; PCM stays on the computer and is never saved. Capture runs only while at least one connected app visibly uses the analyzer. Multiple clients and different band resolutions are supported. Loopback is still configured over MIDI.
+The **analyzer through the host** is available in compact view, full screen and the tablet extra panel. The computer captures the selected ADI-2 USB recording pair and computes spectra, bands and levels. The app receives compact analysis values only; PCM stays on the computer and is never saved. Capture runs only while at least one connected app visibly uses the analyzer. Multiple clients and different band resolutions are supported. Loopback is still configured over MIDI.
 
-On Mac, grant microphone access to **Remote for ADI-2 Host** when first using its analyzer. If denied, open **System Settings → Privacy & Security → Microphone → Allow Remote for ADI-2 Host**, then select **Try again** in the analyzer; restart the host if necessary. On Windows, enable **Settings → Privacy (or Privacy & security) → Microphone → Allow desktop apps to access your microphone**. Without an unambiguous ADI-2 capture input, the app shows an error. Windows uses the device’s shared capture format; channels 1/2 must be available and the sample rate must be at least 40 kHz.
+On Mac, grant microphone access to **Remote for ADI-2 Host** when first using its analyzer. If denied, open **System Settings → Privacy & Security → Microphone → Allow Remote for ADI-2 Host**, then select **Try again** in the analyzer; restart the host if necessary. On Windows, enable **Settings → Privacy (or Privacy & security) → Microphone → Allow desktop apps to access your microphone**. Without an unambiguous ADI-2 capture input, the app shows an error. Windows uses the device’s shared capture format; the selected channel pair must be available and the sample rate must be at least 40 kHz.
 
 **The app’s calibration test tone and analyzer self-test require a direct USB connection.** An external reference tone and manual level calibration remain available through a Mac or Windows host. A Linux host needs no calibration: capture is bit-perfect and calibration offsets are not applied. Measurement takes about three seconds through the host; offsets belong to the capture computer and ADI-2. Ballistics, Peak hold including the long-press reset, and loopback selection remain available.
 
@@ -773,15 +789,15 @@ On Linux, capture uses PipeWire/PulseAudio; see the [Linux chapter](#linux).
 
 ### Source and loopback
 
-The capture pair is **USB 1/2**. On DAC, select only the shared **Loopback source**: **Off**, **pre FX**, **post FX** or **post −6 dB**. There is no output selector; changing outputs does not write a new loopback value. Which output supplies post FX has not yet been measured. On Pro / 2/4, choose **Automatic (active output)** or a particular output and the loopback source. Each USB pair can be assigned to only one output: a competing route is switched off first with a brief notification; other pairs are preserved. Loopback on USB 1/2 replaces analog input recording on that pair and requires confirmation on first use on Pro / 2/4. While visible, a confirmed automatic Pro/2/4 route follows the output selected in the app after about one second. Reopening the analyzer does not overwrite an existing route. The information line identifies routing and capture sample rate; on DAC, the shared source is shown without assigning it to an output.
+The analyzer source selector shows available USB pairs and their assignments, for example **5/6 · Phones 3/4 post**. On DAC, select only the shared **Loopback source**: **Off**, **pre FX**, **post FX** or **post −6 dB**. There is no output selector; changing outputs does not write a new loopback value. Which output supplies post FX has not yet been measured. On Pro / 2/4, choose **Automatic (active output)** or a particular output and the loopback source. Each USB pair can be assigned to only one output: a competing route is switched off first with a brief notification; other pairs are preserved. Loopback on USB 1/2 replaces analog input recording on that pair and requires confirmation on first use on Pro / 2/4. Loopback changes only through an explicit action on the device, in the source menu or in the analyzer source selector. **Automatic** uses the currently selected output as the target of an explicit analyzer change; output selection, readbacks and reopening the analyzer never change an existing route. The information line identifies routing and capture sample rate; on DAC, the shared source is shown without assigning it to an output.
 
 Use **post FX** for comparison with the analyzer on the device display: the display measures after EQ/effects. The loopback tap is before Volume; Loudness remains volume-dependent. **pre FX** excludes those effects; **post −6 dB** reads 6 dB lower in the app analyzer. Horizontal device level meters can use a different tap.
 
 ### Display and readings
 
-- **Lines** and **Bars** choose the spectrum presentation. The frequency axis runs from 20 Hz to 20 kHz; Bars cover 25 Hz–20 kHz. **Band resolution** offers **1/3 octave**, **1/6 octave** and **1/12 octave**. For comparison with the device, use Bars and 1/3 octave.
-- **Peak hold** retains peak indications. **Peak hold time** offers 1 s (default), 2 s, 3 s, 5 s, 10 s and ∞; changes apply immediately and are saved. With ∞, markers stay until higher peaks. **A long press on Peak hold** resets the markers to the current level immediately. In compact portrait view, **Peak hold** and a separate **Reset** button sit below the meters; long press resets markers on the other Peak hold controls. **Ballistics** offers **fast**, **medium** and **slow** response. Lines/Bars, Peak hold and Ballistics are remembered when the device is rotated or the app restarts.
-- **Level range** selects 60, 80 or 100 dB of vertical range.
+- **Lines** and **Bars** choose the spectrum presentation. The frequency axis runs from 20 Hz to 20 kHz; Bars cover 25 Hz–20 kHz. **Resolution** offers **1/3 octave** and **1/6 octave**. For comparison with the device, use Bars and 1/3 octave.
+- **Peak hold** retains peak indications. **Peak hold time** offers 1 s (default), 2 s, 3 s, 5 s, 10 s and ∞; changes apply immediately and are saved. With ∞, markers stay until higher peaks. **A long press on Peak hold** resets the markers to the current level immediately. In compact portrait view, **Peak hold** and a separate **Reset** button sit below the meters; long press resets markers on the other Peak hold controls. **Ballistics** offers **fast**, **medium** (default) and **slow** response. Previous “like the device” settings are migrated to **medium**. **Peak hold color** sets the color of the peak markers: **Automatic** (a lighter analyzer color) or a fixed color. Lines/Bars, Peak hold and Ballistics are remembered when the device is rotated or the app restarts.
+- **Level range** selects 60, 80 (default) or 100 dB of vertical range.
 - **Analyzer color** offers **Follow device**, **Green**, **Cyan**, **Amber**, **Mono**, **Red** and **Orange**.
 - **Peak / RMS · dBFS** shows left/right captured audio levels with the saved calibration offset. A full-scale sine has 0 dBFS peak and about −3 dBFS RMS. Clipping is shown separately. Spectrum bands reference a full-scale sine at the band centre to 0 dB. Filter responses and ballistics can differ from the device; its lowest band also includes DC.
 
@@ -922,7 +938,7 @@ Open the gear icon (**App**) in the header. **App settings** provides:
 - **Language**: English or Deutsch.
 - **Display below the header**: Player, Status, Analyzer or none.
 - **Band resolution**, **Analyzer color** and **Level range**.
-- On desktop: views and **Analyzer frame rate** (30/60 fps for the local analyzer); on Linux, also **Test signals** for the local ADI-2.
+- On desktop: views and **Analyzer frame rate** (30/60 fps for the local analyzer).
 - **Switch to active output automatically**: currently for ADI-2 DAC, for example when plugging in headphones.
 - **Automatically show EQ graph fullscreen in landscape**: on smartphones for the EQ graph and analyzer; on smartphones and tablets for Basic Mode signal diagrams.
 - **About the app**, version and **Trademarks and legal**, which also contains **Open-source licenses**.

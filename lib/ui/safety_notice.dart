@@ -1,3 +1,5 @@
+import 'desktop/desktop_popup.dart';
+
 import 'package:flutter/material.dart';
 
 import '../app_settings.dart';
@@ -6,7 +8,7 @@ import '../l10n/l10n.dart';
 Future<void> showSafetyNotice(
   BuildContext context, {
   required bool requireAcceptance,
-}) => showDialog<void>(
+}) => showDesktopDialog<void>(
   context: context,
   barrierDismissible: !requireAcceptance,
   builder: (_) => _SafetyNotice(requireAcceptance: requireAcceptance),
@@ -47,48 +49,70 @@ class _SafetyNoticeState extends State<_SafetyNotice> {
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: !widget.requireAcceptance,
-    child: Dialog.fullscreen(
-      child: Scaffold(
-        body: SafeArea(
-          child: Column(
-            children: [
-              Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        tr('Wichtiger Hinweis zur Lautstärke'),
-                        style: Theme.of(context).textTheme.headlineSmall,
+    child: _SafetyNoticeSurface(
+      canClose: !widget.requireAcceptance,
+      onClose: _close,
+      child: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      tr('Wichtiger Hinweis zur Lautstärke'),
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                    const SizedBox(height: 24),
+                    Text(
+                      tr(
+                        'Diese App verändert Einstellungen deines ADI-2, auch die Lautstärke. Bedienfehler, Übertragungs- oder Softwarefehler sowie unerwartetes Verhalten von Gerät, Verbindung oder Host können zu plötzlich hoher Lautstärke führen. Zu hohe Lautstärke kann das Gehör dauerhaft schädigen und Kopfhörer, Lautsprecher, Verstärker oder andere Geräte beschädigen.\n\n• Beginne immer mit niedriger Lautstärke und nutze den Lautstärkeschutz mit einer passenden Obergrenze.\n• Setze Kopfhörer erst auf, wenn die Verbindung steht und die Lautstärke geprüft ist.\n• Prüfe wichtige Änderungen direkt am Gerät.\n\nDie App ist kostenlose Software und wird ohne Gewährleistung bereitgestellt (GPL-3.0). Die Nutzung erfolgt auf eigene Verantwortung. Soweit gesetzlich zulässig, ist die Haftung des Entwicklers für Schäden aus der Nutzung der App ausgeschlossen, insbesondere für Hör- und andere Gesundheitsschäden, Schäden an Geräten sowie Datenverlust. Unberührt bleibt die Haftung für Vorsatz und grobe Fahrlässigkeit sowie jede Haftung, die gesetzlich nicht ausgeschlossen werden kann, etwa für Schäden aus der Verletzung des Lebens, des Körpers oder der Gesundheit.',
                       ),
-                      const SizedBox(height: 24),
-                      Text(
-                        tr(
-                          'Diese App verändert Einstellungen deines ADI-2, auch die Lautstärke. Bedienfehler, Übertragungs- oder Softwarefehler sowie unerwartetes Verhalten von Gerät, Verbindung oder Host können zu plötzlich hoher Lautstärke führen. Zu hohe Lautstärke kann das Gehör dauerhaft schädigen und Kopfhörer, Lautsprecher, Verstärker oder andere Geräte beschädigen.\n\n• Beginne immer mit niedriger Lautstärke und nutze den Lautstärkeschutz mit einer passenden Obergrenze.\n• Setze Kopfhörer erst auf, wenn die Verbindung steht und die Lautstärke geprüft ist.\n• Prüfe wichtige Änderungen direkt am Gerät.\n\nDie App ist kostenlose Software und wird ohne Gewährleistung bereitgestellt (GPL-3.0). Die Nutzung erfolgt auf eigene Verantwortung. Soweit gesetzlich zulässig, ist die Haftung des Entwicklers für Schäden aus der Nutzung der App ausgeschlossen, insbesondere für Hör- und andere Gesundheitsschäden, Schäden an Geräten sowie Datenverlust. Unberührt bleibt die Haftung für Vorsatz und grobe Fahrlässigkeit sowie jede Haftung, die gesetzlich nicht ausgeschlossen werden kann, etwa für Schäden aus der Verletzung des Lebens, des Körpers oder der Gesundheit.',
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: FilledButton(
-                  onPressed: _saving ? null : _close,
-                  child: Text(
-                    widget.requireAcceptance
-                        ? tr('Verstanden und akzeptiert')
-                        : tr('Schließen'),
-                  ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: FilledButton(
+                onPressed: _saving ? null : _close,
+                child: Text(
+                  widget.requireAcceptance
+                      ? tr('Verstanden und akzeptiert')
+                      : tr('Schließen'),
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     ),
   );
+}
+
+class _SafetyNoticeSurface extends StatelessWidget {
+  const _SafetyNoticeSurface({
+    required this.child,
+    required this.canClose,
+    required this.onClose,
+  });
+  final Widget child;
+  final bool canClose;
+  final VoidCallback onClose;
+  @override
+  Widget build(BuildContext context) => usesDesktopPopups
+      ? DesktopDialogBody(
+          title: Text(tr('Sicherheit und Haftung')),
+          width: 960,
+          // Acceptance is owned by the button in the shared content.
+          canClose: canClose,
+          onClose: onClose,
+          child: child,
+        )
+      : Dialog.fullscreen(child: Scaffold(body: child));
 }
 
 /// Builds setup and starts connection services only after saved acceptance.

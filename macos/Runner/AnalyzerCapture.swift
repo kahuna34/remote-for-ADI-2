@@ -12,6 +12,7 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
   private var tapInstalled = false
   private var inputDevice: AudioDeviceID?
   private var inputRate: Double = 0
+  private var inputChannels: UInt32 = 0
   private var generation = 0
   private var tone: CalibrationTone?
   private var configurationObserver: NSObjectProtocol?
@@ -73,16 +74,18 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
     guard let device = inputDevice, let engine = engine,
           let unit = engine.inputNode.audioUnit else { return false }
     return AdiAudio.isAdi(device) && AdiAudio.currentDevice(unit) == device &&
-      AdiAudio.channels(device, scope: kAudioDevicePropertyScopeInput) >= 2 &&
-      engine.inputNode.outputFormat(forBus: 0).sampleRate == inputRate
+      engine.inputNode.outputFormat(forBus: 0).sampleRate == inputRate &&
+      AdiAudio.channels(device, scope: kAudioDevicePropertyScopeInput) == inputChannels &&
+      engine.inputNode.outputFormat(forBus: 0).channelCount == inputChannels
   }
 
   private func fail(_ status: String) {
     stop(); sink?(["status": status])
   }
 
-  private func watch(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) throws {
-    var address = AdiAudio.address(selector)
+  private func watch(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
+                     scope: AudioObjectPropertyScope = kAudioDevicePropertyScopeGlobal) throws {
+    var address = AdiAudio.address(selector, scope: scope)
     let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
       guard let self = self, self.engine != nil else { return }
       if !self.validInput() || self.tone?.validRoute() == false { self.fail("usbUnavailable") }
@@ -119,7 +122,7 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
                                             1, &clientFormat,
                                             UInt32(MemoryLayout<AudioStreamBasicDescription>.size)))
       let format = input.outputFormat(forBus: 0)
-      engine = audioEngine; inputDevice = device; inputRate = format.sampleRate
+      engine = audioEngine; inputDevice = device; inputRate = format.sampleRate; inputChannels = format.channelCount
       guard validInput(), format.channelCount >= 2, format.sampleRate >= 44100,
             format.commonFormat == .pcmFormatFloat32 else { fail("usbUnavailable"); return }
       let token = generation
@@ -131,19 +134,18 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
       var queued = [Double]()
       var pending = false
       var overflow = false
-      let maxQueuedSamples = Int(format.sampleRate / 4) * 2
+      let captureChannels = Int(format.channelCount)
+      guard captureChannels == 2 || captureChannels == 6 || captureChannels == 8 else { fail("usbUnavailable"); return }
+      let maxQueuedSamples = Int(format.sampleRate / 4) * captureChannels
       input.installTap(onBus: 0, bufferSize: AVAudioFrameCount((format.sampleRate / 60).rounded()),
                        format: format) { [weak self] buffer, _ in
-        guard buffer.format.channelCount >= 2, let channels = buffer.floatChannelData else { return }
+        guard Int(buffer.format.channelCount) >= captureChannels, let channels = buffer.floatChannelData else { return }
         var stereo = [Double]()
-        stereo.reserveCapacity(Int(buffer.frameLength) * 2)
+        stereo.reserveCapacity(Int(buffer.frameLength) * captureChannels)
         for i in 0..<Int(buffer.frameLength) {
-          if buffer.format.isInterleaved {
-            let stride = Int(buffer.format.channelCount)
-            stereo.append(Double(channels[0][i * stride]))
-            stereo.append(Double(channels[0][i * stride + 1]))
-          } else {
-            stereo.append(Double(channels[0][i])); stereo.append(Double(channels[1][i]))
+          for ch in 0..<captureChannels {
+            stereo.append(Double(buffer.format.isInterleaved
+              ? channels[0][i * Int(buffer.format.channelCount) + ch] : channels[ch][i]))
           }
         }
         gate.lock()
@@ -160,7 +162,7 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
           guard let self = self, self.generation == token else { return }
           guard self.validInput() else { self.fail("usbUnavailable"); return }
           if failed { self.fail("captureFailed"); return }
-          self.sink?(["pcm": pcm, "sampleRate": Int(format.sampleRate), "device": name,
+          self.sink?(["pcm": pcm, "channels": captureChannels, "sampleRate": Int(format.sampleRate), "device": name,
                       "calibrationIdentity": identity, "routeVerified": true])
         }
       }
@@ -172,6 +174,7 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
       try watch(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices)
       try watch(device, kAudioDevicePropertyDeviceIsAlive)
       try watch(device, kAudioDevicePropertyNominalSampleRate)
+      try watch(device, kAudioDevicePropertyStreamConfiguration, scope: kAudioDevicePropertyScopeInput)
       configurationObserver = NotificationCenter.default.addObserver(
         forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: .main
       ) { [weak self] _ in
@@ -201,7 +204,7 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
       engine.stop()
     }
     tapInstalled = false
-    engine = nil; inputDevice = nil; inputRate = 0
+    engine = nil; inputDevice = nil; inputRate = 0; inputChannels = 0
   }
 
   deinit {
@@ -257,7 +260,9 @@ private enum AdiAudio {
   static func isAdi(_ device: AudioDeviceID) -> Bool {
     uint(device, kAudioDevicePropertyDeviceIsAlive) == 1 &&
       uint(device, kAudioDevicePropertyTransportType) == kAudioDeviceTransportTypeUSB &&
-      string(device, kAudioObjectPropertyName)?.localizedCaseInsensitiveContains("ADI-2") == true
+      string(device, kAudioObjectPropertyName)?.range(
+        of: "(^|[^a-z0-9])adi[- ]?2($|[^a-z0-9])",
+        options: [.regularExpression, .caseInsensitive]) != nil
   }
   static func currentDevice(_ unit: AudioUnit) -> AudioDeviceID? {
     var device: AudioDeviceID = 0, size = UInt32(MemoryLayout<AudioDeviceID>.size)

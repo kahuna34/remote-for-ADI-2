@@ -13,6 +13,19 @@ class HostLog {
     if (_resolved) return _file;
     _resolved = true;
     try {
+      // flutter test sets FLUTTER_TEST for unit and widget test isolates.
+      // Resolve this before any production path, including an explicit override.
+      if (Platform.environment['FLUTTER_TEST'] == 'true') {
+        final dir = Directory.systemTemp.createTempSync('adi2_host_test_log_');
+        return _file = File('${dir.path}/host.log');
+      }
+      final override = Platform.environment['ADI2_HOST_LOG_FILE'];
+      if (override != null) {
+        if (override.isEmpty) return null;
+        _file = File(override);
+        _file!.parent.createSync(recursive: true);
+        return _file;
+      }
       if (Platform.isWindows) {
         final base = Platform.environment['LOCALAPPDATA'];
         if (base != null) {

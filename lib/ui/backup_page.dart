@@ -1,14 +1,19 @@
+import 'desktop/desktop_popup.dart';
+
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../l10n/l10n.dart';
 import '../device/adi2_controller.dart';
 import '../device/backup.dart';
 import 'theme.dart';
+import 'desktop/desktop_widgets.dart';
+import 'export_file.dart';
+
+part 'desktop/desktop_backup.dart';
 
 /// Backups im App-Speicher (Ordner "backups").
 class BackupStore {
@@ -42,7 +47,8 @@ class BackupStore {
 }
 
 class BackupPage extends StatefulWidget {
-  const BackupPage({super.key, required this.ctrl});
+  const BackupPage({super.key, required this.ctrl, this.desktop = false});
+  final bool desktop;
   final Adi2Controller ctrl;
 
   @override
@@ -52,6 +58,11 @@ class BackupPage extends StatefulWidget {
 class _BackupPageState extends State<BackupPage> {
   List<(File, Adi2Backup)> _items = [];
   double? _progress;
+  bool _desktopBusy = false;
+  bool _desktopWithPresets = false;
+  bool _loadFailed = false;
+
+  void _desktopRefresh(VoidCallback action) => setState(action);
 
   Adi2Controller get c => widget.ctrl;
 
@@ -62,8 +73,17 @@ class _BackupPageState extends State<BackupPage> {
   }
 
   Future<void> _reload() async {
-    final l = await BackupStore.list();
-    if (mounted) setState(() => _items = l);
+    try {
+      final l = await BackupStore.list();
+      if (mounted) {
+        setState(() {
+          _items = l;
+          _loadFailed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadFailed = true);
+    }
   }
 
   void _msg(String t) => ScaffoldMessenger.of(context)
@@ -111,16 +131,17 @@ class _BackupPageState extends State<BackupPage> {
   }
 
   Future<void> _share(File f) async {
-    await SharePlus.instance.share(
-      ShareParams(
-        files: [XFile(f.path, mimeType: 'application/json')],
-        subject: tr('ADI-2 Backup'),
-      ),
+    final saved = await exportFile(
+      context,
+      f,
+      fileName: f.uri.pathSegments.last,
+      subject: tr('ADI-2 Backup'),
     );
+    if (saved) _msg(tr('Backup exportiert.'));
   }
 
   Future<void> _delete(File f) async {
-    final ok = await showDialog<bool>(
+    final ok = await showDesktopDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(tr('Backup löschen?')),
@@ -157,8 +178,8 @@ class _BackupPageState extends State<BackupPage> {
       );
       return;
     }
-    var presets = false;
-    final ok = await showDialog<bool>(
+    var presets = widget.desktop && _desktopWithPresets;
+    final ok = await showDesktopDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
@@ -231,6 +252,7 @@ class _BackupPageState extends State<BackupPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.desktop) return _desktopBackup();
     final busy = _progress != null;
     return Scaffold(
       appBar: AppBar(

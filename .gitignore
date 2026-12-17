@@ -50,3 +50,14 @@ app.*.map.json
 # Arbeitsdateien
 reports/
 
+
+# Signatur und lokale Build-Ergebnisse
+*.jks
+*.keystore
+/dist/
+
+# Linux runner build output
+**/linux/flutter/ephemeral/
+
+# Generated browser payload
+/host/assets/browser/browser.bundle

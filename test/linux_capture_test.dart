@@ -40,6 +40,202 @@ class _CaptureProcess extends Fake implements Process {
 }
 
 void main() {
+  test(
+    'Round 56: three mixed units and equal models select by physical serial',
+    () {
+      const sources = [
+        LinuxAudioSource('pro1', 'ADI-2 Pro', 48000, {
+          'device.serial': 'RME_99000001',
+        }, 6),
+        LinuxAudioSource('dac', 'ADI-2 DAC', 48000, {
+          'device.serial': '99000002',
+        }),
+        LinuxAudioSource('ex', 'ADI-2/4 Pro EX', 48000, {
+          'alsa.long_card_name': 'ADI-2/4 Pro EX (99000003)',
+        }, 8),
+        LinuxAudioSource('pro2', 'ADI-2 Pro', 48000, {
+          'device.serial': '99000004',
+        }, 6),
+      ];
+      for (var i = 0; i < sources.length; i++) {
+        expect(
+          selectLinuxAudioSources(
+            sources.reversed.toList(),
+            '${sources[i].description} (9900000${i + 1})',
+          ),
+          [sources[i]],
+        );
+      }
+      expect(selectLinuxAudioSources(sources, 'ADI-2 Pro (99000009)'), isEmpty);
+      expect(selectLinuxAudioSources(sources, 'ADI-2 Pro'), [
+        sources[0],
+        sources[3],
+      ]);
+      expect(selectLinuxAudioSources(sources, 'ADI-2/4 Pro EX'), [sources[2]]);
+      const anonymous = LinuxAudioSource('unknown', 'ADI-2 Pro', 48000, {}, 6);
+      expect(
+        selectLinuxAudioSources([
+          anonymous,
+          ...sources,
+        ], 'ADI-2 Pro (99000001)'),
+        [sources[0]],
+      );
+      expect(
+        selectLinuxAudioSources([anonymous, anonymous], 'ADI-2 Pro'),
+        hasLength(2),
+      );
+      expect(selectLinuxAudioSources([anonymous], 'ADI-2 Pro'), [anonymous]);
+      const token = LinuxAudioSource(
+        'alsa_input.usb-RME_ADI2_Pro_1990000010',
+        'ADI-2 Pro',
+        48000,
+        {},
+      );
+      expect(
+        selectLinuxAudioSources([token, sources[0]], 'ADI-2 Pro (99000001)'),
+        [sources[0]],
+      );
+    },
+  );
+
+  test('Round 56: ambiguous Linux capture reports a distinct error without recording', () async {
+    var starts = 0;
+    final capture = LinuxAnalyzerCapture(
+      deviceName: 'ADI-2 Pro',
+      run: (_, _) async => ProcessResult(
+        1,
+        0,
+        jsonEncode([
+          {
+            'name': 'ADI-2 Pro One',
+            'properties': {'device.serial': '99000001'},
+          },
+          {
+            'name': 'ADI-2 Pro Two',
+            'properties': {'device.serial': '99000002'},
+          },
+        ]),
+        '',
+      ),
+      startProcess: (_, _) async {
+        starts++;
+        return _CaptureProcess();
+      },
+    );
+    final event = capture.events.first;
+    await capture.start();
+    expect((await event)['status'], 'analyzer_capture_ambiguous');
+    expect(starts, 0);
+    await capture.dispose();
+  });
+
+  test('Round 55: audio sources match physical serials and mixed models', () {
+    const pro = LinuxAudioSource('pro', 'ADI-2 Pro', 48000, {
+      'device.serial': '99000001',
+    }, 6);
+    const dac = LinuxAudioSource('dac', 'ADI-2 DAC', 48000, {
+      'device.serial': '99000002',
+    });
+    expect(matchesLinuxAudioDevice(pro, 'ADI-2 Pro (99000001)'), true);
+    expect(matchesLinuxAudioDevice(dac, 'ADI-2 Pro (99000001)'), false);
+    expect(matchesLinuxAudioDevice(pro, 'ADI-2 DAC (99000002)'), false);
+    expect(matchesLinuxAudioDevice(dac, 'ADI-2 DAC (99000002)'), true);
+    expect(matchesLinuxAudioDevice(dac, 'ADI-2 DAC (99000003)'), false);
+    const anonymous = LinuxAudioSource(
+      'alsa_input.usb-RME_ADI2_Pro',
+      'ADI-2 Pro',
+      48000,
+      {},
+    );
+    expect(matchesLinuxAudioDevice(anonymous, 'ADI-2 Pro'), true);
+    expect(matchesLinuxAudioDevice(anonymous, 'ADI-2 DAC'), false);
+  });
+
+  test(
+    'Round 26: Linux audio discovery excludes MADI and other RME devices',
+    () {
+      const rejected = [
+        'HDSPe MADI FX',
+        'HDSPe FX MADI2 MIDI',
+        'MADI 2',
+        'UFX III',
+        'Fireface UFX III MIDI',
+      ];
+      const accepted = [
+        'ADI-2/4 Pro EX',
+        '2- ADI-2/4 Pro SE',
+        'ADI-2 Pro',
+        'ADI-2 DAC',
+        'MIDIIN2 (ADI-2 Pro)',
+      ];
+      final sources = parsePactlJson(
+        jsonEncode([
+          for (final name in [...rejected, ...accepted])
+            {'name': name, 'description': 'RME'},
+        ]),
+      );
+      expect(sources.map((source) => source.name), accepted);
+      expect(
+        parsePactlShort(
+          '1 HDSPe_FX_MADI2_MIDI module float32le 2ch 48000Hz RUNNING',
+        ),
+        isEmpty,
+      );
+      expect(
+        parsePactlShort('2 RME_ADI2_Pro module float32le 2ch 48000Hz RUNNING')
+            .single
+            .name,
+        'RME_ADI2_Pro',
+      );
+    },
+  );
+
+  test('six-channel parec capture requests all channels without remixing', () {
+    fakeAsync((time) {
+      final process = _CaptureProcess();
+      final received = <Map<String, dynamic>>[];
+      final capture = LinuxAnalyzerCapture(
+        elapsed: () => time.elapsed,
+        readDmi: (_) async => 'Linux',
+        run: (_, _) async => ProcessResult(
+          1,
+          0,
+          '[{"name":"RME_ADI-2","sample_specification":"float32le 6ch 48000Hz"}]',
+          '',
+        ),
+        startProcess: (command, args) async {
+          expect(command, 'parec');
+          expect(
+            args,
+            containsAll(['--channels=6', '--no-remap', '--no-remix']),
+          );
+          return process;
+        },
+      );
+      final sub = capture.events.listen(received.add);
+      unawaited(capture.start());
+      time.flushMicrotasks();
+      process.output.add(
+        pcm(List<double>.generate(4800 * 6, (i) => i % 6 / 10)),
+      );
+      time.flushMicrotasks();
+      time.elapse(const Duration(milliseconds: 100));
+      expect(received, isNotEmpty);
+      expect(received.every((e) => e['channels'] == 6), isTrue);
+      expect((received.first['pcm'] as List).take(6), [
+        0,
+        closeTo(.1, 1e-6),
+        closeTo(.2, 1e-6),
+        closeTo(.3, 1e-6),
+        closeTo(.4, 1e-6),
+        closeTo(.5, 1e-6),
+      ]);
+      unawaited(sub.cancel());
+      unawaited(capture.dispose());
+      time.flushMicrotasks();
+    });
+  });
+
   test('Irregular process chunks are paced at 60 Hz without losing samples; unity gain precedes recording', () {
     fakeAsync((time) {
       final process = _CaptureProcess();
@@ -194,7 +390,7 @@ void main() {
       await capture.dispose();
     },
   );
-  test('pactl JSON selects ADI-2 by description and RME by name; excludes monitors', () {
+  test('pactl JSON selects ADI-2 by description and name; excludes generic RME and monitors', () {
     final sources = parsePactlJson(
       jsonEncode([
         {'name': 'default', 'description': 'Built-in microphone'},
@@ -207,11 +403,12 @@ void main() {
           'properties': {'device.serial': '123'},
         },
         {'name': 'alsa_input.RME', 'monitor_of_sink': 4294967295},
+        {'name': 'alsa_input.RME_ADI2', 'monitor_of_sink': 4294967295},
       ]),
     );
     expect(sources.map((s) => s.name), [
       'alsa_input.usb-device',
-      'alsa_input.RME',
+      'alsa_input.RME_ADI2',
     ]);
     expect(sources.first.rate, 96000);
     expect(sources.first.properties['device.serial'], '123');
@@ -233,7 +430,8 @@ void main() {
         isEmpty,
       );
       expect(parsePactlShort(''), isEmpty);
-      expect(parsePactlShort('3 RME').single.rate, 48000);
+      expect(parsePactlShort('3 RME'), isEmpty);
+      expect(parsePactlShort('3 ADI-2').single.rate, 48000);
     },
   );
 
@@ -258,62 +456,73 @@ void main() {
     },
   );
 
-  test('pw-record WAV skips padded extra chunks and fragmented headers', () {
-    final fmt = ByteData(16)
-      ..setUint16(0, 3, Endian.little)
-      ..setUint16(2, 2, Endian.little)
-      ..setUint32(4, 48000, Endian.little)
-      ..setUint32(8, 384000, Endian.little)
-      ..setUint16(12, 8, Endian.little)
-      ..setUint16(14, 32, Endian.little);
-    List<int> size(int n) =>
-        (ByteData(4)..setUint32(0, n, Endian.little)).buffer.asUint8List();
-    final bytes = [
-      ...ascii.encode('RIFF'),
-      ...size(0xffffffff),
-      ...ascii.encode('WAVEJUNK'),
-      ...size(1),
-      0,
-      0,
-      ...ascii.encode('fmt '),
-      ...size(16),
-      ...fmt.buffer.asUint8List(),
-      ...ascii.encode('data'),
-      ...size(0xffffffff),
-      ...pcm([.5, -.5, .25, 1]),
-    ];
-    for (var split = 0; split < bytes.length; split++) {
-      final decoder = LinuxRecordingDecoder();
-      expect(
-        [
-          ...decoder.add(bytes.sublist(0, split)),
-          ...decoder.add(bytes.sublist(split)),
-        ],
-        [.5, -.5, .25, 1],
-        reason: 'split $split',
-      );
-    }
-  });
+  for (final channels in [2, 6]) {
+    test(
+      'pw-record WAV $channels channels skips padded chunks and fragmented headers',
+      () {
+        final fmt = ByteData(16)
+          ..setUint16(0, 3, Endian.little)
+          ..setUint16(2, channels, Endian.little)
+          ..setUint32(4, 48000, Endian.little)
+          ..setUint32(8, 48000 * channels * 4, Endian.little)
+          ..setUint16(12, channels * 4, Endian.little)
+          ..setUint16(14, 32, Endian.little);
+        List<int> size(int n) =>
+            (ByteData(4)..setUint32(0, n, Endian.little)).buffer.asUint8List();
+        final bytes = [
+          ...ascii.encode('RIFF'),
+          ...size(0xffffffff),
+          ...ascii.encode('WAVEJUNK'),
+          ...size(1),
+          0,
+          0,
+          ...ascii.encode('fmt '),
+          ...size(16),
+          ...fmt.buffer.asUint8List(),
+          ...ascii.encode('data'),
+          ...size(0xffffffff),
+          ...pcm(List<double>.generate(channels * 2, (i) => i / 4)),
+        ];
+        for (var split = 0; split < bytes.length; split++) {
+          final decoder = LinuxRecordingDecoder(channels);
+          expect(
+            [
+              ...decoder.add(bytes.sublist(0, split)),
+              ...decoder.add(bytes.sublist(split)),
+            ],
+            List<double>.generate(channels * 2, (i) => i / 4),
+            reason: 'split $split',
+          );
+        }
+      },
+    );
 
-  test('pw-record AU decodes big-endian float samples', () {
-    final header = ByteData(24)
-      ..setUint32(0, 0x2e736e64)
-      ..setUint32(4, 24)
-      ..setUint32(8, 0xffffffff)
-      ..setUint32(12, 6)
-      ..setUint32(16, 48000)
-      ..setUint32(20, 2);
-    final bytes = [
-      ...header.buffer.asUint8List(),
-      ...pcm([.5, -.25], endian: Endian.big),
-    ];
-    final decoder = LinuxRecordingDecoder();
-    final samples = <double>[];
-    for (final byte in bytes) {
-      samples.addAll(decoder.add([byte]));
-    }
-    expect(samples, [.5, -.25]);
-  });
+    test(
+      'pw-record AU $channels channels decodes big-endian float samples',
+      () {
+        final header = ByteData(24)
+          ..setUint32(0, 0x2e736e64)
+          ..setUint32(4, 24)
+          ..setUint32(8, 0xffffffff)
+          ..setUint32(12, 6)
+          ..setUint32(16, 48000)
+          ..setUint32(20, channels);
+        final bytes = [
+          ...header.buffer.asUint8List(),
+          ...pcm(
+            List<double>.generate(channels, (i) => i / 4),
+            endian: Endian.big,
+          ),
+        ];
+        final decoder = LinuxRecordingDecoder(channels);
+        final samples = <double>[];
+        for (final byte in bytes) {
+          samples.addAll(decoder.add([byte]));
+        }
+        expect(samples, List<double>.generate(channels, (i) => i / 4));
+      },
+    );
+  }
 
   test(
     'missing source reports usbUnavailable without starting a recorder',
@@ -332,7 +541,7 @@ void main() {
   test('missing recorder tools gives an actionable package message', () async {
     final commands = <String>[];
     final capture = LinuxAnalyzerCapture(
-      run: (_, _) async => ProcessResult(0, 0, '[{"name":"RME"}]', ''),
+      run: (_, _) async => ProcessResult(0, 0, '[{"name":"ADI-2"}]', ''),
       startProcess: (command, _) async {
         commands.add(command);
         throw ProcessException(command, [], 'missing', 2);

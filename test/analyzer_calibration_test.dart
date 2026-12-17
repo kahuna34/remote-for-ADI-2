@@ -85,7 +85,7 @@ AnalyzerFrame rawFrame({
   spectrum: List.filled(1025, .1),
   bassSpectrum: List.filled(4097, .1),
   bassBinHz: 48000 / 8192,
-  bandLevels: List.filled(30, -20),
+  bandLevels: List.filled(33, -20),
   peak: [left, right ?? left],
   rms: [left - 3, (right ?? left) - 3],
   clipped: [false, false],
@@ -106,7 +106,7 @@ Map<String, dynamic> capture({
   'spectrum': List.filled(1025, .1),
   'bassSpectrum': List.filled(4097, .1),
   'bassBinHz': 48000 / 8192,
-  if (nativeBands) 'bandLevels': List.filled(30, -20.0),
+  if (nativeBands) 'bandLevels': List.filled(33, -20.0),
   'peak': [peak, right ?? peak],
   'rms': [peak - 3, (right ?? peak) - 3],
   'meterPeak': [peak - 1, (right ?? peak) - 1],
@@ -122,7 +122,7 @@ void main() {
   const method = MethodChannel('adi2/analyzer');
   const events = MethodChannel('adi2/analyzer/events');
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'analyzer_ballistics': 'medium'});
     await settings.load();
     AppLang.instance.language = AppLanguage.de;
     binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -386,7 +386,7 @@ void main() {
       );
       await tester.pump();
       final finer = octaveBandDb(c.rawFrame!, c.bandResolution);
-      expect(c.bands.values.length, 117);
+      expect(c.bands.values.length, 126);
       for (var i = 0; i < finer.length; i++) {
         expect(c.bands.values[i], closeTo(finer[i] + 20, 1e-9));
       }

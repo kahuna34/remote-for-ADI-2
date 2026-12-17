@@ -102,6 +102,56 @@ void main() {
   );
 
   test(
+    'EQ uses its own process, supports closing one window and reopening',
+    () async {
+      final launches = <List<String>>[];
+      final children = <FakeProcess>[];
+      final windows = DesktopAuxiliaryWindows(
+        appImage: '',
+        start: (_, args) async {
+          launches.add(args);
+          final child = FakeProcess()..started.complete();
+          children.add(child);
+          return child;
+        },
+      );
+      await windows.open(AuxiliaryWindow.eq);
+      await windows.open(AuxiliaryWindow.analyzer);
+      expect(launches, [
+        ['--window=eq'],
+        ['--window=analyzer'],
+      ]);
+      await windows.close(AuxiliaryWindow.eq);
+      expect(children.first.commands, ['present', 'close']);
+      expect(windows.isOpen(AuxiliaryWindow.eq), isFalse);
+      expect(windows.isOpen(AuxiliaryWindow.analyzer), isTrue);
+      expect(children[1].commands, ['present']);
+      await windows.open(AuxiliaryWindow.eq);
+      expect(launches.last, ['--window=eq']);
+      expect(children.length, 3);
+      await windows.closeAll();
+      windows.dispose();
+    },
+  );
+
+  test('Closing EQ during startup never presents the closed child', () async {
+    final child = FakeProcess();
+    final windows = DesktopAuxiliaryWindows(
+      appImage: '',
+      start: (_, _) async => child,
+    );
+    final opening = windows.open(AuxiliaryWindow.eq);
+    await Future<void>.delayed(Duration.zero);
+    await windows.close(AuxiliaryWindow.eq);
+    child.started.complete();
+    await opening;
+    expect(child.commands, ['close']);
+    expect(windows.isOpen(AuxiliaryWindow.eq), isFalse);
+    await windows.closeAll();
+    windows.dispose();
+  });
+
+  test(
     'AppImage is launched rather than its temporary mounted binary',
     () async {
       final windows = DesktopAuxiliaryWindows(

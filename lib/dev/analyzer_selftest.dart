@@ -203,6 +203,7 @@ class MidiSelfTestDevice extends SelfTestDevice {
     ctrl.variant!,
     phones: output != Adi2Addr.line,
     ph34: output == Adi2Addr.ph34,
+    basicMode: ctrl.reportedBasicMode,
   ).firstWhere((p) => p.index == OutIdx.source);
   @override
   int get usbSource {
@@ -604,7 +605,20 @@ class SelfTestBandResult {
   String get levelText =>
       '${db.toStringAsFixed(2)} dBFS; Δ absolut ${absoluteDeviationDb.toStringAsFixed(2)} dB; '
       'Δ relativ ${relativeDeviationDb?.toStringAsFixed(2) ?? '— (RMS fehlt)'} dB';
-  bool get separationOk => neighbours.every((v) => db - v >= 9);
+  bool get separationOk {
+    // At the 16 Hz centre the DC lowpass has Butterworth attenuation plus
+    // the 3.01 dB RMS/sine reference difference. Other neighbours keep 9 dB.
+    for (var n = 0; n < neighbours.length; n++) {
+      final minimum = index == 1 && n == 0
+          ? 10 * math.log(1 + math.pow(resolution.edgeRatio, 8)) / math.ln10 +
+                10 * math.log(2) / math.ln10 -
+                .15
+          : 9.0;
+      if (db - neighbours[n] < minimum) return false;
+    }
+    return true;
+  }
+
   bool get ok =>
       levelOk && separationOk && responseMs != null && measurementValid;
   Map<String, dynamic> toJson() => {
@@ -757,7 +771,8 @@ class AnalyzerSelfTest extends ChangeNotifier {
     _notify();
   }
 
-  int get total => AnalyzerBandResolution.values.fold(0, (n, r) => n + r.count);
+  int get total =>
+      AnalyzerBandResolution.values.fold(0, (n, r) => n + r.count - 1);
   void _notify() {
     if (!_disposed) notifyListeners();
   }
@@ -859,7 +874,7 @@ class AnalyzerSelfTest extends ChangeNotifier {
       for (final resolution in AnalyzerBandResolution.values)
         {
           'bandsPerOctave': resolution.bandsPerOctave,
-          'expected': resolution.count,
+          'expected': resolution.count - 1,
           'ok': results.where((r) => r.resolution == resolution && r.ok).length,
           'deviations': results
               .where((r) => r.resolution == resolution && !r.ok)
@@ -940,7 +955,7 @@ class AnalyzerSelfTest extends ChangeNotifier {
       metadata = _selfTestMetadata(await audio.prepare());
       _check();
       // A 1 kHz probe checks whether pre FX survives Mute, before the full sweep.
-      final probeIndex = 16; // exact 1 kHz in the third-octave grid
+      final probeIndex = 19; // exact 1 kHz in the third-octave grid
       try {
         final probe = _evaluate(
           AnalyzerBandResolution.third,
@@ -999,7 +1014,7 @@ class AnalyzerSelfTest extends ChangeNotifier {
         }
       }
       for (final resolution in AnalyzerBandResolution.values) {
-        for (var i = 0; i < resolution.count; i++) {
+        for (var i = 1; i < resolution.count; i++) {
           _check();
           status =
               '${results.length + 1}/$total: 1/${resolution.bandsPerOctave}, ${resolution.centre(i).toStringAsFixed(2)} Hz';

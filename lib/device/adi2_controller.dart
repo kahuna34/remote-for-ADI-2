@@ -1,11 +1,16 @@
+import '../host/host_midi_result.dart';
 // Verbindung zum ADI-2 über USB-MIDI und Spiegel des Gerätezustands.
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+
+import '../platform/runtime_platform.dart';
+import '../host/browser_pairing.dart';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_midi_command/flutter_midi_command.dart';
+
+import 'midi.dart';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/l10n.dart';
@@ -13,7 +18,8 @@ import '../desktop/desktop_host_selection.dart';
 import '../host/host_client.dart';
 import '../host/host_protocol.dart';
 import '../host/host_errors.dart';
-import '../host/host_discovery.dart';
+import '../host/host_discovery.dart'
+    if (dart.library.js_interop) '../host/host_discovery_web.dart';
 import '../protocol/adi2_codec.dart';
 import '../protocol/adi2_params.dart';
 import '../protocol/adi2_status.dart';
@@ -23,9 +29,12 @@ import '../eq/eq_model.dart';
 import '../app_settings.dart';
 import 'supported_models.dart';
 import 'backup.dart';
+import 'adi2_name.dart';
+import 'setup_file.dart';
 import 'offline_defaults.dart';
 import 'offline_preparation.dart';
 import 'usb_cc_mode.dart';
+import 'loopback.dart';
 
 enum ConnState {
   idle,
@@ -61,6 +70,30 @@ class Adi2Controller extends ChangeNotifier {
   final Future<UsbCcMode> Function() _ccModeReader;
   UsbCcMode _ccMode = UsbCcMode.unknown;
   UsbCcMode get ccMode => _ccMode;
+  int? _analyzerCaptureChannels;
+
+  /// Actual USB layout takes precedence over the unreliable status bit.
+  /// A default/legacy analyzer layout is not evidence of Stereo mode.
+  bool? usbMultichannelFor(int? channels) => switch (ccMode) {
+    UsbCcMode.multi => true,
+    UsbCcMode.stereo => false,
+    UsbCcMode.unknown => switch (channels) {
+      2 => false,
+      6 || 8 => true,
+      _ => null,
+    },
+  };
+
+  bool? get usbMultichannel => usbMultichannelFor(_analyzerCaptureChannels);
+
+  void updateAnalyzerCaptureChannels(int? channels) {
+    if (_disposed) return;
+    final next = const {2, 6, 8}.contains(channels) ? channels : null;
+    if (_analyzerCaptureChannels == next) return;
+    _analyzerCaptureChannels = next;
+    notifyListeners();
+  }
+
   int _ccModeRequest = 0;
 
   Future<void> refreshCcMode() async {
@@ -99,10 +132,12 @@ class Adi2Controller extends ChangeNotifier {
   final DesktopHostSelection? desktopSelection;
   HostCredentials? _windowHost;
   bool _windowHostLocal;
+  bool _passiveHostSession = false;
   bool get _auxiliary => _windowHost != null;
   bool get embeddedHost => desktopSelection != null || _auxiliary;
   bool get usesLocalHost =>
       _auxiliary ? _windowHostLocal : desktopSelection?.isLocal == true;
+  bool get setupLoadBlocked => viaHost && !(embeddedHost && usesLocalHost);
   bool get canSelectDesktopHost => desktopSelection != null;
   Iterable<HostEndpoint> get discoveredHosts => hostDiscovery.hosts.values
       .where((h) => h.id != desktopSelection?.local.host.id);
@@ -116,6 +151,7 @@ class Adi2Controller extends ChangeNotifier {
   Future<void> followWindowHost(
     HostCredentials credentials, {
     required bool local,
+    bool readOnlySync = false,
   }) async {
     if (!_auxiliary) return;
     if (jsonEncode(_windowHost?.toJson()) == jsonEncode(credentials.toJson()) &&
@@ -127,7 +163,7 @@ class Adi2Controller extends ChangeNotifier {
     _hostConnecting = false;
     _windowHost = credentials;
     _windowHostLocal = local;
-    await connectHost(credentials);
+    await connectHost(credentials, readOnlySync: readOnlySync);
   }
 
   final HostClient host;
@@ -141,11 +177,13 @@ class Adi2Controller extends ChangeNotifier {
   /// Kennung des Hosts, über den gerade verbunden ist.
   String? get hostId => _viaHost ? _preferredHost?.host.id : null;
   bool get hostAvailable =>
-      embeddedHost || Platform.isAndroid || Platform.isIOS;
+      kIsWeb || embeddedHost || Platform.isAndroid || Platform.isIOS;
   List<HostCredentials> pairedHosts = [];
   final HostDiscovery _hostDiscovery = HostDiscovery();
   HostDiscovery get hostDiscovery => _hostDiscovery;
   StreamSubscription<Uint8List>? _hostRx;
+  StreamSubscription<HostMidiResult>? _hostTx;
+  final Map<int, int> _hostVolumeGoals = {};
   Timer? _hostRetry;
   bool _hostConnecting = false;
   int _hostAttempt = 0, _hostChoice = 0;
@@ -242,6 +280,7 @@ class Adi2Controller extends ChangeNotifier {
   Future<void> connectHost(
     HostCredentials credentials, {
     bool automatic = false,
+    bool readOnlySync = false,
   }) async {
     if (_disposed || offline || !hostAvailable) return;
     if (_hostConnecting &&
@@ -253,7 +292,9 @@ class Adi2Controller extends ChangeNotifier {
     final choice = ++_hostChoice;
     if (desktopSelection case final selection?) {
       if (credentials.host.id == selection.local.host.id) {
-        credentials = selection.local;
+        credentials = credentials.targetDevice == null
+            ? selection.local
+            : selection.local.forDevice(credentials.targetDevice!);
       }
       await selection.select(credentials);
       if (_disposed || choice != _hostChoice) return;
@@ -276,6 +317,7 @@ class Adi2Controller extends ChangeNotifier {
         discovered,
         credentials.deviceId,
         credentials.key,
+        targetDevice: credentials.targetDevice,
       );
     }
     desktopSelection?.updateEndpoint(credentials);
@@ -297,9 +339,16 @@ class Adi2Controller extends ChangeNotifier {
         state == ConnState.searching &&
         (error == hostErrorText('usb_missing') ||
             error == hostErrorText('usb_busy'));
+    final passive =
+        readOnlySync ||
+        automatic &&
+            _passiveHostSession &&
+            jsonEncode(_preferredHost?.toJson()) ==
+                jsonEncode(credentials.toJson());
     _preferredHost = credentials;
     _hostConnecting = true;
     if (!bridging) _reset();
+    _passiveHostSession = passive;
     final session = _connectionSession;
     _offlineVariant = null;
     _offlineLabel = null;
@@ -315,6 +364,12 @@ class Adi2Controller extends ChangeNotifier {
           !_viaHost ||
           session != _connectionSession ||
           !host.connected) {
+        return;
+      }
+      if (!host.deviceConnected) {
+        state = ConnState.waitingForDevice;
+        error = host.needsDeviceSelection ? null : tr('Getrennt');
+        notifyListeners();
         return;
       }
       if (bridging && device?.name != host.deviceName) {
@@ -343,7 +398,37 @@ class Adi2Controller extends ChangeNotifier {
     }
   }
 
+  int _hostDeviceRevision = 0;
   void _hostChanged() {
+    if (_viaHost &&
+        host.connected &&
+        !_disposed &&
+        !_handlingHostChange &&
+        _hostDeviceRevision != host.deviceRevision) {
+      _handlingHostChange = true;
+      try {
+        _hostDeviceRevision = host.deviceRevision;
+        _reset();
+        error = null;
+        state = ConnState.waitingForDevice;
+        if (!host.deviceChanging &&
+            host.deviceConnected &&
+            host.deviceName != null) {
+          device = MidiDevice(
+            'host:${hostId ?? ''}',
+            host.deviceName!,
+            MidiDeviceType.network,
+            true,
+          );
+          _probe();
+        }
+        notifyListeners();
+      } finally {
+        _handlingHostChange = false;
+      }
+      return;
+    }
+    if (_viaHost && host.connected && !_disposed) notifyListeners();
     if (!_viaHost ||
         host.connected ||
         _hostConnecting ||
@@ -420,6 +505,7 @@ class Adi2Controller extends ChangeNotifier {
     _hostSync = null;
     stopAllVolumeRamps();
     _eqTarget.clear();
+    _hostVolumeGoals.clear();
     _lastSentVol.clear();
     _lastVolSentAt.clear();
     _ownWriteAt.clear();
@@ -509,6 +595,7 @@ class Adi2Controller extends ChangeNotifier {
   final Set<int> _limitHit = {};
   VolumeOptions opts = VolumeOptions();
   final Map<int, int> _eqTarget = {}; // key: address<<8|index
+  DateTime? _lastEqWrite;
   List<Adi2Param>? _capture; // Daten einer laufenden Preset-Abfrage
   int? _capturePreset, _incomingPreset;
   List<EqPresetData>? _eqPresets;
@@ -565,14 +652,56 @@ class Adi2Controller extends ChangeNotifier {
   /// Wird [address] vom Gerät automatisch stummgeschaltet (z. B. Line Out,
   /// weil ein Kopfhörer steckt)? Gemessen am ADI-2 DAC: Statusbyte 6 Bit 1..0
   /// = aktiver Ausgang (0 = Line). Für Pro/2-4 noch nicht verifiziert -> false.
-  bool autoMuted(int address) {
+  bool autoMuted(int address) => autoMuteReason(address) != null;
+
+  /// Warum [address] stumm ist, obwohl sein eigenes Mute aus ist;
+  /// null = nicht automatisch stumm.
+  ///
+  /// ADI-2 DAC: Mit „Mute Line when“ aktiv schaltet ein eingesteckter
+  /// Kopfhörer Line Out stumm. Mit „Mute Line when: Off“ teilen sich die
+  /// Ausgänge das Mute – Line-Mute schaltet auch Phones und IEM stumm
+  /// (am Gerät beobachtet).
+  MuteNote? autoMuteReason(int address) {
     final v = variant, s = status;
-    if (v == null || s == null || offline) return false;
-    if (v.isDac && address == Adi2Addr.line) {
-      final muteVs = valueOr(Adi2Addr.device, 1, 0); // "Mute Line vs."
-      return muteVs != 0 && s.activeOutput != 0;
+    if (v == null || s == null || offline || !v.isDac) return null;
+    final muteVs = valueOr(Adi2Addr.device, 1, 0); // "Mute Line vs."
+    if (address == Adi2Addr.line) {
+      return muteVs != 0 && s.activeOutput != 0 ? MuteNote.phonesPlugged : null;
     }
-    return false;
+    return muteVs == 0 && valueOr(Adi2Addr.line, OutIdx.mute, 0) != 0
+        ? MuteNote.mutedWithLine
+        : null;
+  }
+
+  /// ADI-2 DAC mit „Mute Line when: Off“: Phones teilt sich die Einstellungen
+  /// (Lautstärke, Mute) mit Line Out – so ist das Gerät gebaut (vom User
+  /// beobachtet). True für Line und Phones in diesem Fall.
+  bool linePhonesCoupled(int address) {
+    final v = variant;
+    if (v == null || offline || !v.isDac) return false;
+    if (address != Adi2Addr.line && address != Adi2Addr.ph12) return false;
+    return valueOr(Adi2Addr.device, 1, 0) == 0;
+  }
+
+  /// Hinweis vor dem Stummschalten von [address], wenn das am Gerät auch
+  /// andere Ausgänge betrifft; null = kein Hinweis.
+  MuteNote? muteSideEffect(int address) {
+    final v = variant;
+    if (v == null || offline || !v.isDac || address != Adi2Addr.line) {
+      return null;
+    }
+    return valueOr(Adi2Addr.device, 1, 0) == 0 ? MuteNote.mutesAll : null;
+  }
+
+  /// Mute umschalten mit Hinweisen: Ist der Ausgang nur automatisch stumm,
+  /// wird nichts gesendet und der Grund zurückgegeben. Sonst wird
+  /// umgeschaltet; zurück kommt ggf. ein Hinweis auf Nebenwirkungen.
+  MuteNote? toggleMute(int address) {
+    final muted = valueOr(address, OutIdx.mute, 0) != 0;
+    final reason = muted ? null : autoMuteReason(address);
+    if (reason != null) return reason;
+    set(address, OutIdx.mute, muted ? 0 : 1);
+    return muted ? null : muteSideEffect(address);
   }
 
   /// Ref-Level eines Ausgangs umschalten. Mit [compensate] wird die
@@ -710,13 +839,171 @@ class Adi2Controller extends ChangeNotifier {
   int? confirmedValue(int address, int index) =>
       _confirmedValues[address << 8 | index];
 
-  bool isParamValueDisabled(int address, int index, int value) =>
-      volumeAddresses.contains(address) &&
-      index == OutIdx.daFilter &&
-      value == 5 &&
-      !hasEss &&
-      const {Adi2Variant.pro, Adi2Variant.dac}.contains(variant) &&
-      AppSettings.instance.daFilterSdLd(deviceSerial) == false;
+  /// Only the reported current mode is authoritative, including Basic Auto.
+  /// Missing/truncated status and reserved modes must not imply restrictions.
+  int? get reportedBasicMode {
+    final s = status;
+    if (variant?.hasInput != true || s == null || s.raw.length < 10) {
+      return null;
+    }
+    return s.deviceMode <= 5 ? s.deviceMode : null;
+  }
+
+  ParamDef get outputSourceDefinition =>
+      outputSourceDefinitionFor(Adi2Addr.line);
+
+  /// Selectable sources depend on the physical output, not just Basic Mode.
+  ParamDef outputSourceDefinitionFor(int address) => outputParams(
+    variant!,
+    phones: address != Adi2Addr.line,
+    ph34: address == Adi2Addr.ph34,
+    basicMode: reportedBasicMode,
+  ).firstWhere((d) => d.index == OutIdx.source);
+
+  // Keep the wire labels for readbacks, including unexpected Line Out ADAT.
+  ParamDef get _reportedOutputSourceDefinition =>
+      outputSourceDefinitionFor(Adi2Addr.ph34);
+
+  bool _canWriteOutputSource(int address, int index, int raw) =>
+      index != OutIdx.source ||
+      !volumeAddresses.contains(address) ||
+      address == Adi2Addr.ph34 ||
+      variant == null ||
+      _reportedOutputSourceDefinition.options!.elementAtOrNull(raw) !=
+          'ADAT 3/4';
+
+  // Confirmed by the user on the device: Phones 1/2 always follows the
+  // Line Out source, including Dual Phones. Phones 3/4 keeps its DAC-mode rule.
+  bool outputSourceFollowsLine(int address) =>
+      address == Adi2Addr.ph12 ||
+      reportedBasicMode == 5 && address == Adi2Addr.ph34;
+
+  // Pro models share the Line/Phones-1/2 converter, including Dual Phones.
+  // DAC filters are stored independently for each output (device measurement).
+  bool outputDaFilterFollowsLine(int address) =>
+      variant?.hasInput == true && address == Adi2Addr.ph12;
+
+  int? outputDaFilterValue(int address) => value(
+    outputDaFilterFollowsLine(address) ? Adi2Addr.line : address,
+    OutIdx.daFilter,
+  );
+
+  String formatOutputDaFilter(int address) {
+    final raw = outputDaFilterValue(address);
+    final label = raw == null || variant == null
+        ? '—'
+        : outputParams(
+            variant!,
+            phones: address != Adi2Addr.line,
+            ess: hasEss,
+          ).firstWhere((d) => d.index == OutIdx.daFilter).format(raw);
+    return label;
+  }
+
+  bool _canWriteDaFilter(int address, int index) =>
+      index != OutIdx.daFilter || !outputDaFilterFollowsLine(address);
+
+  /// A source label, never a guess at an unreported automatic input.
+  String? resolvedOutputSource(int address, {int? raw}) {
+    if (outputSourceFollowsLine(address)) {
+      if (address == Adi2Addr.ph12) raw = null;
+      address = Adi2Addr.line;
+    }
+    final selected = raw ?? value(address, OutIdx.source);
+    if (variant == null || selected == null) return null;
+    final options = _reportedOutputSourceDefinition.options!;
+    if (selected != 0) return options.elementAtOrNull(selected);
+    return switch (reportedBasicMode) {
+      2 => 'USB 1/2',
+      3 when address == Adi2Addr.line => 'Analog',
+      4 when status!.aesLock != status!.spdifLock =>
+        status!.aesLock ? 'AES' : 'SPDIF',
+      _ => null,
+    };
+  }
+
+  String formatOutputSource(int address, {int? raw}) {
+    if (address == Adi2Addr.ph12) {
+      return value(Adi2Addr.line, OutIdx.source) == null
+          ? tr('folgt Line Out')
+          : trf('folgt Line Out → {source}', {
+              'source': formatOutputSource(Adi2Addr.line),
+            });
+    }
+    if (outputSourceFollowsLine(address)) {
+      final resolved = resolvedOutputSource(Adi2Addr.line);
+      return resolved == null
+          ? tr('wie Line Out')
+          : trf('wie Line Out → {source}', {'source': tr(resolved)});
+    }
+    final selected = raw ?? value(address, OutIdx.source);
+    if (selected == null) return tr('wie Line');
+    final label = _reportedOutputSourceDefinition.format(selected);
+    if (variant?.hasInput == true &&
+        address == Adi2Addr.ph34 &&
+        _reportedOutputSourceDefinition.options!.elementAtOrNull(selected) ==
+            'USB 3/4' &&
+        usbMultichannel == false) {
+      return tr('USB 3/4 → USB 1/2');
+    }
+    final resolved = selected == 0
+        ? resolvedOutputSource(address, raw: selected)
+        : null;
+    return resolved == null
+        ? label
+        : trf('Auto → {source}', {'source': tr(resolved)});
+  }
+
+  /// IOStatus1 0 and 3 both mean internal. DAC mode controls clock via source.
+  bool get usbClockWarning =>
+      reportedBasicMode != null &&
+      reportedBasicMode != 5 &&
+      const {1, 2}.contains(status?.clockSource);
+
+  bool isParamValueDisabled(int address, int index, int value) {
+    if (!_canWriteDaFilter(address, index) ||
+        !_canWriteOutputSource(address, index, value)) {
+      return true;
+    }
+    if (index == OutIdx.source && outputSourceFollowsLine(address)) return true;
+    if (variant?.hasInput == true &&
+        volumeAddresses.contains(address) &&
+        index == OutIdx.source &&
+        reportedBasicMode != null) {
+      final options = outputSourceDefinitionFor(address).options!;
+      final source = options.elementAtOrNull(value);
+      if (source == null) return true;
+      if (address == Adi2Addr.line) {
+        if (reportedBasicMode == 1 && source.startsWith('USB')) return true;
+        final allowed = switch (reportedBasicMode) {
+          2 => const {'Auto', 'USB 1/2'},
+          3 => const {'Auto', 'Analog'},
+          4 => const {'Auto', 'AES', 'SPDIF'},
+          _ => null,
+        };
+        if (allowed != null && !allowed.contains(source)) return true;
+      }
+    }
+    return volumeAddresses.contains(address) &&
+        index == OutIdx.daFilter &&
+        value == 5 &&
+        !hasEss &&
+        const {Adi2Variant.pro, Adi2Variant.dac}.contains(variant) &&
+        AppSettings.instance.daFilterSdLd(deviceSerial) == false;
+  }
+
+  /// Localized explanation shared by every output-source picker.
+  String? sourceDisabledReason(int address, int value) {
+    if (!isParamValueDisabled(address, OutIdx.source, value)) return null;
+    if (outputSourceFollowsLine(address)) return tr('Folgt Line Out');
+    final mode = reportedBasicMode;
+    if (mode == null) return null;
+    final modes = deviceParams(
+      variant!,
+      ess: hasEss,
+    ).firstWhere((d) => d.index == 6).options!;
+    return trf('Im Modus {mode} nicht verfügbar', {'mode': tr(modes[mode])});
+  }
 
   /// Verschiebt die Filterprüfung bis zum Ende einer Messung/Übertragung.
   /// Ein bereits laufender Versuch wird zuerst inklusive Rückstellung beendet.
@@ -737,6 +1024,7 @@ class Adi2Controller extends ChangeNotifier {
 
   bool get _daFilterEligible =>
       !_disposed &&
+      !_passiveHostSession &&
       state == ConnState.connected &&
       device != null &&
       deviceSerial != null &&
@@ -877,6 +1165,7 @@ class Adi2Controller extends ChangeNotifier {
         final message = parseSysex(bytes);
         if (message != null) _handle(message);
       });
+      _hostTx ??= host.midiResults.stream.listen(_hostMidiResult);
       host.addListener(_hostChanged);
       try {
         final prefs = await SharedPreferences.getInstance();
@@ -905,6 +1194,21 @@ class Adi2Controller extends ChangeNotifier {
         }
       });
     }
+    if (kIsWeb) {
+      try {
+        final paired = await browserPairing();
+        if (paired != null) {
+          await savePairedHost(paired);
+          _preferredHost = paired;
+          hostPaused = false;
+        }
+      } catch (e) {
+        error = hostErrorText(e.toString());
+        notifyListeners();
+      }
+      await _autoConnect();
+      return;
+    }
     if (embeddedHost) {
       await _autoConnect();
       return;
@@ -928,17 +1232,14 @@ class Adi2Controller extends ChangeNotifier {
   }
 
   Future<void> refreshDevices() async {
-    if (embeddedHost) return;
+    if (kIsWeb || embeddedHost) return;
     final found = (await _midi.devices) ?? [];
     if (_disposed) return;
     devices = found;
     notifyListeners();
   }
 
-  static bool _looksLikeAdi(MidiDevice d) {
-    final n = d.name.toLowerCase();
-    return n.contains('adi-2') || n.contains('adi2') || n.contains('adi 2');
-  }
+  static bool _looksLikeAdi(MidiDevice d) => isAdi2Name(d.name);
 
   /// CoreMIDI meldet das ADI-2 teils nur als "Port 1". Auf Apple-Geräten gilt
   /// deshalb ein einzelnes so benanntes Gerät als Kandidat; die Abfrage danach
@@ -1027,7 +1328,7 @@ class Adi2Controller extends ChangeNotifier {
   }
 
   Future<void> connect(MidiDevice d) async {
-    if (embeddedHost) return;
+    if (kIsWeb || embeddedHost) return;
     if (_viaHost) {
       _viaHost = false;
       host.disconnect();
@@ -1041,6 +1342,7 @@ class Adi2Controller extends ChangeNotifier {
     final session = _connectionSession;
     _ccModeRequest++;
     _ccMode = UsbCcMode.unknown;
+    _analyzerCaptureChannels = null;
     error = null;
     state = ConnState.connecting;
     device = d;
@@ -1127,6 +1429,7 @@ class Adi2Controller extends ChangeNotifier {
   }
 
   void _reset() {
+    _lastLoadedSetup = null;
     _hostBridge?.cancel();
     _hostBridge = null;
     _hostSync?.cancel();
@@ -1136,6 +1439,7 @@ class Adi2Controller extends ChangeNotifier {
     _connectionSession++;
     _ccModeRequest++;
     _ccMode = UsbCcMode.unknown;
+    _analyzerCaptureChannels = null;
     _probeTimer?.cancel();
     _watchdog?.cancel();
     _volTimer?.cancel();
@@ -1143,6 +1447,7 @@ class Adi2Controller extends ChangeNotifier {
     _readbackTimer?.cancel();
     _readbackTimer = null;
     volGuard.cancelAll();
+    _hostVolumeGoals.clear();
     _lastSentVol.clear();
     _lastVolSentAt.clear();
     _ownWriteAt.clear();
@@ -1199,7 +1504,12 @@ class Adi2Controller extends ChangeNotifier {
       _startWatchdog();
       _send(buildRequestAll(m.deviceId));
       _loadOptions();
-      Future.delayed(const Duration(milliseconds: 600), requestPresetNames);
+      if (!_passiveHostSession) {
+        final session = _connectionSession;
+        Future.delayed(const Duration(milliseconds: 600), () {
+          if (session == _connectionSession) requestPresetNames();
+        });
+      }
       _volTimer ??= Timer.periodic(
         const Duration(milliseconds: volTickMs),
         (_) => _volTick(),
@@ -1212,6 +1522,7 @@ class Adi2Controller extends ChangeNotifier {
         analyzerSelfTestReadbacks.add(params);
         for (final p in params) {
           if (_isStaleVolumeReadback(p) || _isStaleOwnWrite(p)) continue;
+          final previousValue = _confirmedValues[p.key];
           final valueChanged =
               _values[p.key] != p.value || _confirmedValues[p.key] != p.value;
           if (valueChanged) changed = true;
@@ -1235,7 +1546,12 @@ class Adi2Controller extends ChangeNotifier {
           if (!hostReconnecting &&
               p.index == OutIdx.volume &&
               volumeAddresses.contains(p.address)) {
-            _onDeviceVolume(p.address, p.value);
+            // A route change observes the initial snapshot without applying
+            // saved limits to the device. Later physical changes retain guards.
+            if (!_passiveHostSession ||
+                previousValue != null && previousValue != p.value) {
+              _onDeviceVolume(p.address, p.value);
+            }
           }
           // Ref Level wird laufend zurückgelesen; Grenzen nur bei Änderung
           // neu anwenden (sonst baut jede Abfrage die Oberfläche neu auf).
@@ -1243,7 +1559,9 @@ class Adi2Controller extends ChangeNotifier {
               !hostReconnecting &&
               p.index == OutIdx.refLevel &&
               volumeAddresses.contains(p.address)) {
-            _applyLimits();
+            _applyLimits(
+              enforce: !_passiveHostSession || previousValue != null,
+            );
           }
         }
       case Adi2NameMessage(:final slot, :final name):
@@ -1309,6 +1627,7 @@ class Adi2Controller extends ChangeNotifier {
 
   /// Setzt einen Parameter (optimistisch lokal, dann ans Gerät).
   void set(int address, int index, int value) {
+    if (!_canWriteLoopback(address, index)) return;
     if (hostReconnecting) return;
     if (isParamValueDisabled(address, index, value)) return;
     final id = model?.id;
@@ -1359,6 +1678,14 @@ class Adi2Controller extends ChangeNotifier {
 
   void setMany(List<Adi2Param> params) {
     if (hostReconnecting) return;
+    params = params
+        .where(
+          (p) =>
+              _canWriteDaFilter(p.address, p.index) &&
+              _canWriteLoopback(p.address, p.index) &&
+              _canWriteOutputSource(p.address, p.index, p.value),
+        )
+        .toList();
     final id = model?.id;
     if (id == null || params.isEmpty) return;
     for (final p in params) {
@@ -1372,6 +1699,13 @@ class Adi2Controller extends ChangeNotifier {
     }
     _scheduleReadback();
   }
+
+  // Guard both entry points before optimistic values or MIDI are changed.
+  // Old backups and saved offline setups may still contain this parameter.
+  bool _canWriteLoopback(int address, int index) =>
+      index != OutIdx.loopback ||
+      address != Adi2Addr.ph12 ||
+      variant != null && hasOwnLoopback(variant!, address);
 
   // -------------------------------------------------------------------------
   // Das Gerät ist die Quelle: Nach Änderungen und regelmäßig wird sein echter
@@ -1422,7 +1756,14 @@ class Adi2Controller extends ChangeNotifier {
       if (volGuard.target(p.address) != null) return true;
       final at = _lastVolSentAt[p.address];
       if (at != null &&
-          DateTime.now().difference(at) < const Duration(milliseconds: 600)) {
+          DateTime.now().difference(at) < const Duration(seconds: 3) &&
+          _lastSentVol[p.address] != p.value) {
+        // An exact device echo of the completed write is already current.
+        // Only differing replies can still contain the previous volume.
+        // A complete reply (~700 ms) plus the host status pause (1300 ms)
+        // exceeds the old 600 ms hold. Cover that full cycle, including
+        // crossed replies after an exact echo. Expiry still lets an external
+        // device change win; neither a MIDI ACK nor this hold confirms a value.
         return true;
       }
     }
@@ -1436,6 +1777,14 @@ class Adi2Controller extends ChangeNotifier {
   /// sofort. Gekoppelte Ausgänge folgen um denselben Betrag.
   void setVolume(int address, int raw, {bool followLink = true}) {
     if (hostReconnecting) return;
+    final v = variant;
+    if (v == null) return;
+    final definition = outputParams(
+      v,
+      phones: address != Adi2Addr.line,
+      ph34: address == Adi2Addr.ph34,
+    ).firstWhere((d) => d.index == OutIdx.volume);
+    raw = raw.clamp(definition.min, definition.max);
     if (followLink && opts.linked.contains(address) && opts.linked.length > 1) {
       final base = volGuard.target(address) ?? value(address, OutIdx.volume);
       if (base != null) {
@@ -1452,6 +1801,15 @@ class Adi2Controller extends ChangeNotifier {
   }
 
   void _request(int address, int raw) {
+    final goal = raw.clamp(volMinRaw, volumeLimit(address));
+    if (viaHost &&
+        host.midiResultsAvailable &&
+        (goal != value(address, OutIdx.volume) ||
+            volGuard.target(address) != null)) {
+      _hostVolumeGoals[address] = goal;
+    } else {
+      _hostVolumeGoals.remove(address);
+    }
     if (volGuard.request(address, raw)) {
       _limitHit.add(address);
     } else {
@@ -1460,6 +1818,9 @@ class Adi2Controller extends ChangeNotifier {
   }
 
   int? volumeTarget(int address) => volGuard.target(address);
+
+  bool volumeWritePending(int address) =>
+      volGuard.target(address) != null || _hostVolumeGoals.containsKey(address);
 
   /// true, wenn der letzte Wunsch an der Obergrenze abgeschnitten wurde.
   bool limitHit(int address) => _limitHit.contains(address);
@@ -1471,9 +1832,11 @@ class Adi2Controller extends ChangeNotifier {
     final t = volGuard.target(address);
     final cur = value(address, OutIdx.volume);
     volGuard.cancel(address);
+    _hostVolumeGoals.remove(address);
     if (opts.linked.contains(address)) {
       for (final o in opts.linked) {
         volGuard.cancel(o);
+        _hostVolumeGoals.remove(o);
       }
     }
     notifyListeners();
@@ -1482,6 +1845,7 @@ class Adi2Controller extends ChangeNotifier {
 
   /// Hält alle Anhebungen an (z. B. App im Hintergrund).
   void stopAllVolumeRamps() {
+    _hostVolumeGoals.clear();
     if (volGuard.isIdle) return;
     volGuard.cancelAll();
     notifyListeners();
@@ -1535,7 +1899,7 @@ class Adi2Controller extends ChangeNotifier {
 
   /// Berechnet die Obergrenzen aus dBu-Grenze und Ref-Level und holt zu
   /// hohe Werte herunter.
-  void _applyLimits({bool sendNow = false}) {
+  void _applyLimits({bool sendNow = false, bool enforce = true}) {
     if (hostReconnecting) return;
     final v = variant;
     if (v == null) return;
@@ -1555,6 +1919,7 @@ class Adi2Controller extends ChangeNotifier {
       if (cur == null || cur < lim) _limitHit.remove(a);
       if (cur != null && cur > lim) {
         _limitHit.add(a);
+        if (!enforce) continue;
         if (sendNow) {
           volGuard.cancel(a);
           _lastSentVol[a] = lim;
@@ -1597,7 +1962,7 @@ class Adi2Controller extends ChangeNotifier {
     }
     opts = loaded;
     volGuard.rate = opts.rise.rate;
-    _applyLimits();
+    _applyLimits(enforce: !_passiveHostSession);
   }
 
   Future<void> _saveOptions() async {
@@ -1617,11 +1982,48 @@ class Adi2Controller extends ChangeNotifier {
 
   void _onDeviceVolume(int address, int raw) {
     // Am Gerät gedreht (kein Echo unserer eigenen Werte): laufende Rampe stoppen.
-    if (_lastSentVol[address] != raw) volGuard.cancel(address);
+    if (_lastSentVol[address] != raw) {
+      volGuard.cancel(address);
+      _hostVolumeGoals.remove(address);
+    }
     // Obergrenze auch gegen den Drehknopf durchsetzen.
     if (raw > volGuard.limitFor(address)) {
       volGuard.request(address, volGuard.limitFor(address));
     }
+  }
+
+  void _hostMidiResult(HostMidiResult result) {
+    if (!viaHost || !host.connected || state != ConnState.connected) return;
+    var changed = false;
+    for (final requested in result.requested) {
+      final a = requested.address;
+      if (requested.index != OutIdx.volume ||
+          !volumeAddresses.contains(a) ||
+          _lastSentVol[a] != requested.value) {
+        continue;
+      }
+      final sent = result.sent.where((p) => p.key == requested.key).firstOrNull;
+      if (sent == null) {
+        // Missing grant/USB: cancel, never replay a rejected increase later.
+        volGuard.cancel(a);
+        _hostVolumeGoals.remove(a);
+        _lastVolSentAt.remove(a);
+        requestAll();
+        continue;
+      }
+      if (sent.value == requested.value) {
+        if (_hostVolumeGoals[a] == sent.value) _hostVolumeGoals.remove(a);
+        continue;
+      }
+      // A filtered tick is authoritative about the transmitted value, but
+      // must never populate confirmedValue (only the device can do that).
+      _values[requested.key] = sent.value;
+      _lastSentVol[a] = sent.value;
+      final goal = _hostVolumeGoals[a];
+      if (goal != null) volGuard.request(a, goal);
+      changed = true;
+    }
+    if (changed) notifyListeners();
   }
 
   void _volTick() {
@@ -1644,13 +2046,14 @@ class Adi2Controller extends ChangeNotifier {
   // -------------------------------------------------------------------------
   // EQ: Gain-Anhebung gebremst (10 dB/s), alles andere gebündelt gesendet
 
-  static final Set<int> _eqGainIdx = {for (final b in eqBands) b.gainIdx};
+  static const Set<int> _eqGainIdx = {4, 7, 10, 13, 17, 21, 24};
 
   /// EQ-Parameter setzen. Die Anzeige folgt sofort dem Ziel, gesendet wird
   /// im 50-ms-Takt; Gain-Anhebungen höchstens 0,5 dB pro Takt.
   void setEq(int address, int index, int raw) {
     if (hostReconnecting) return;
     _eqTarget[address << 8 | index] = raw;
+    _lastEqWrite = DateTime.now();
     notifyListeners();
   }
 
@@ -1672,7 +2075,10 @@ class Adi2Controller extends ChangeNotifier {
       if (next == t) _eqTarget.remove(key);
       if (next != cur) out.add(Adi2Param(a, i, next));
     }
-    if (out.isNotEmpty) setMany(out);
+    if (out.isNotEmpty) {
+      _lastEqWrite = DateTime.now();
+      setMany(out);
+    }
   }
 
   /// EQ eines Kanals auf linear zurücksetzen (Gerätefunktion „Clear“).
@@ -1758,16 +2164,136 @@ class Adi2Controller extends ChangeNotifier {
       await _saveOffline();
       return;
     }
+    // Offene Gain-Schritte (_eqTick) würden die geladene Kurve sonst gleich
+    // wieder verändern.
+    _eqTarget.removeWhere(
+      (key, _) => key >> 8 == leftAddr || key >> 8 == leftAddr + 1,
+    );
+    await _selectPresetCleanly(leftAddr, select);
+  }
+
+  /// Preset [select] (2..21) so wählen, dass das Gerät die gespeicherte Kurve
+  /// lädt. Am ADI-2 DAC gemessen (2026-11-29, MIDI-Mitschnitt und Auslesen
+  /// des Presets): Hat ein Band vor dem Laden schon genau den Gain aus dem
+  /// Preset, setzt das Gerät diesen Gain beim Laden auf 0 dB; Bänder mit
+  /// anderem Wert lädt es richtig (01→03 mit gleichen Bändern 2–5: diese 0 dB,
+  /// 02→03 vollständig). Das betrifft auch das erneute Wählen desselben
+  /// Presets. Deshalb solche Bänder vorher um einen Schritt (0,5 dB, nach
+  /// unten) verstellen, [presetSettle] abwarten und danach mit dem gelesenen
+  /// Inhalt vergleichen. Ohne gelesenen Inhalt bleibt nur der Umweg über ein anderes
+  /// Preset.
+  Future<void> _selectPresetCleanly(int leftAddr, int select) async {
     final session = _connectionSession;
-    // Aus „Temp“ (1) heraus lud der ADI-2 DAC ein Preset mit allen Gains auf
-    // 0 dB (gemessen 2026-11-16): auch dann erst Manual.
     final current = value(leftAddr, EqIdx2.presetSelect);
-    if (select >= 2 && !offline && (current == select || current == 1)) {
-      set(leftAddr, EqIdx2.presetSelect, 0);
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+    final valid = select >= 2 && select <= 21;
+    final stored = valid && !offline
+        ? _eqPresets
+              ?.where((p) => p.number + 2 == select && !p.empty)
+              .firstOrNull
+        : null;
+    if (stored == null) {
+      if (!await _settleEqWrites(session)) return;
+      if (valid && (current == null || current < 2 || current == select)) {
+        set(leftAddr, EqIdx2.presetSelect, _presetDetour(select));
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        if (session != _connectionSession) return;
+      }
+      set(leftAddr, EqIdx2.presetSelect, select);
+      return;
     }
-    if (session != _connectionSession) return;
-    set(leftAddr, EqIdx2.presetSelect, select);
+    Future<bool> load() async {
+      final nudges = _presetNudges(leftAddr, stored);
+      if (nudges.isNotEmpty) {
+        setMany(nudges);
+        _lastEqWrite = DateTime.now();
+      }
+      if (!await _settleEqWrites(session)) return false;
+      set(leftAddr, EqIdx2.presetSelect, select);
+      return true;
+    }
+
+    if (!await load()) return;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      if (session != _connectionSession ||
+          value(leftAddr, EqIdx2.presetSelect) != select ||
+          _matchesPreset(leftAddr, stored)) {
+        return;
+      }
+      if (!await load()) return;
+    }
+  }
+
+  /// Am ADI-2 DAC gemessen (2026-11-29): Wird ein Preset weniger als etwa
+  /// 1,5 s nach einer EQ-Änderung gewählt, lädt das Gerät alle Gains mit 0 dB
+  /// (500 ms: 0 dB, 1,5 s und 3 s: vollständig). Deshalb vor der Presetwahl
+  /// diesen Abstand abwarten.
+  static const presetSettle = Duration(milliseconds: 1500);
+
+  Future<bool> _settleEqWrites(int session) async {
+    final last = _lastEqWrite;
+    if (last == null) return true;
+    final wait = presetSettle - DateTime.now().difference(last);
+    if (wait > Duration.zero) await Future<void>.delayed(wait);
+    return session == _connectionSession;
+  }
+
+  /// Gains, die schon dem Preset entsprechen, um einen Schritt verstellen.
+  List<Adi2Param> _presetNudges(int leftAddr, EqPresetData preset) {
+    final loadBt = value(leftAddr, EqIdx2.loadBtWithPreset) == 1;
+    final out = <Adi2Param>[];
+    void check(int address, Map<int, int> stored, bool bassTreble) {
+      for (final band in eqBands) {
+        if (band.isBassTreble && !bassTreble) continue;
+        final target = stored[band.gainIdx];
+        final live = value(address, band.gainIdx);
+        if (target == null || live == null || live != target) continue;
+        out.add(
+          Adi2Param(
+            address,
+            band.gainIdx,
+            target > eqGainMinRaw ? target - 1 : target + 1,
+          ),
+        );
+      }
+    }
+
+    check(leftAddr, preset.left, loadBt);
+    // Rechts nur bei Dual EQ schreiben (sonst übernimmt das Gerät es links).
+    final channel = leftAddr - 1;
+    final dualIdx = channel == Adi2Addr.input ? 8 : OutIdx.dualEq;
+    if (preset.dual && value(channel, dualIdx) == 1) {
+      check(leftAddr + 1, preset.right, false);
+    }
+    return out;
+  }
+
+  /// Bänder (Typ, Frequenz, Gain, Q) wie im gespeicherten Preset?
+  bool _matchesPreset(int leftAddr, EqPresetData preset) {
+    // Bass/Treble (21–26) nur, wenn das Gerät sie mit dem Preset lädt.
+    final loadBt = value(leftAddr, EqIdx2.loadBtWithPreset) == 1;
+    bool same(int address, Map<int, int> stored, {bool bt = false}) {
+      for (final e in stored.entries) {
+        if (e.key < 3 || e.key > (bt ? 26 : 19) || e.key == EqIdx2.btEnable) {
+          continue;
+        }
+        final live = value(address, e.key);
+        if (live != null && live != e.value) return false;
+      }
+      return true;
+    }
+
+    return same(leftAddr, preset.left, bt: loadBt) &&
+        (!preset.dual || same(leftAddr + 1, preset.right));
+  }
+
+  /// Anderes Preset für den Umweg: möglichst ein belegtes.
+  int _presetDetour(int select) {
+    final used = _eqPresets
+        ?.where((p) => !p.empty && p.number + 2 != select)
+        .firstOrNull;
+    if (used != null) return used.number + 2;
+    return select == 2 ? 3 : 2;
   }
 
   String presetName(int n) {
@@ -1839,14 +2365,9 @@ class Adi2Controller extends ChangeNotifier {
       _send(buildRequestEqPreset(id, n));
       await Future.delayed(const Duration(milliseconds: 400));
       if (session != _presetSession) throw StateError(tr('Nicht verbunden'));
-      // Gespeichertes Preset auswählen (2..21 = Preset 1..20), immer über
-      // Manual: Aus „Temp“ (geändertes Preset) heraus lud der ADI-2 DAC
-      // dasselbe Preset mit allen Gains auf 0 dB, und war es schon gewählt,
-      // schaltete die Wahl auf Manual um (gemessen 2026-11-16).
-      set(leftAddr, EqIdx2.presetSelect, 0);
-      await Future.delayed(const Duration(milliseconds: 200));
-      if (session != _presetSession) throw StateError(tr('Nicht verbunden'));
-      set(leftAddr, EqIdx2.presetSelect, n + 2);
+      // Gespeichertes Preset auswählen (2..21 = Preset 1..20), bei Bedarf
+      // über ein anderes Preset (siehe _selectPresetCleanly).
+      await _selectPresetCleanly(leftAddr, n + 2);
       await Future.delayed(const Duration(milliseconds: 250));
       if (session != _presetSession) throw StateError(tr('Nicht verbunden'));
       Future.delayed(const Duration(milliseconds: 500), requestAll);
@@ -2096,7 +2617,10 @@ class Adi2Controller extends ChangeNotifier {
       if (saved != null) {
         final j = jsonDecode(saved) as Map<String, dynamic>;
         for (final e in j.entries) {
-          _values[int.parse(e.key)] = e.value as int;
+          final key = int.parse(e.key);
+          if (_canWriteLoopback(key >> 8, key & 0xFF)) {
+            _values[key] = e.value as int;
+          }
         }
       }
     } catch (e) {
@@ -2388,7 +2912,10 @@ class Adi2Controller extends ChangeNotifier {
     final out = <Adi2Param>[];
     for (final e in vals.entries) {
       final a = e.key >> 8, i = e.key & 0xFF, val = e.value;
-      if (isTransferExcluded(a, i) ||
+      if (!_canWriteDaFilter(a, i) ||
+          !_canWriteLoopback(a, i) ||
+          !_canWriteOutputSource(a, i, val) ||
+          isTransferExcluded(a, i) ||
           (respectDual && !_canTransferValue(vals, e.key))) {
         continue;
       }
@@ -2679,6 +3206,38 @@ class Adi2Controller extends ChangeNotifier {
     return _eqPresets!;
   }
 
+  Map<int, int> get _backupValues => {
+    for (final e in _values.entries)
+      if (e.key >> 8 != Adi2Addr.presetEqL && e.key >> 8 != Adi2Addr.presetEqR)
+        e.key: e.value,
+  };
+
+  Future<Adi2SetupFile?> createSetupFile(String name) async {
+    final v = variant, session = _connectionSession;
+    if (v == null || model == null || offline || hostReconnecting) return null;
+    return withDaFilterProbePaused(() async {
+      if (!await refreshConfirmedValues() || session != _connectionSession) {
+        throw StateError(
+          tr('Aktueller Gerätezustand konnte nicht gelesen werden.'),
+        );
+      }
+      return Adi2SetupFile(
+        name: name,
+        variant: v.name,
+        created: DateTime.now(),
+        values: _backupValues,
+      );
+    });
+  }
+
+  Future<int> restoreSetupFile(Adi2SetupFile setup) async {
+    setup.requireVariant(variant?.name);
+    if (offline || hostReconnecting || state != ConnState.connected) {
+      throw StateError(tr('Zum Wiederherstellen das Gerät anschließen.'));
+    }
+    return restoreBackup(setup.toBackup());
+  }
+
   /// Liest Gerätezustand und alle 20 EQ-Presets. [progress] 0..1.
   Future<Adi2Backup?> createBackup({void Function(double)? progress}) async {
     return withDaFilterProbePaused(() async {
@@ -2692,12 +3251,7 @@ class Adi2Controller extends ChangeNotifier {
         variant: v.name,
         label: deviceLabel,
         created: DateTime.now(),
-        values: {
-          for (final e in _values.entries)
-            if (e.key >> 8 != Adi2Addr.presetEqL &&
-                e.key >> 8 != Adi2Addr.presetEqR)
-              e.key: e.value,
-        },
+        values: _backupValues,
         presets: presets,
         setupNames: {
           for (var n = 1; n <= 9; n++)
@@ -2773,6 +3327,10 @@ class Adi2Controller extends ChangeNotifier {
     return false;
   }
 
+  // Only records an explicit load by this controller, not an inferred active slot.
+  int? _lastLoadedSetup;
+  int? get lastLoadedSetup => _lastLoadedSetup;
+
   Future<void> loadSetup(int n) async {
     if (hostReconnecting || n < 1 || n > 9) return;
     if (offline) {
@@ -2784,6 +3342,7 @@ class Adi2Controller extends ChangeNotifier {
         ..clear()
         ..addAll(setup.values);
       await _saveOffline();
+      _lastLoadedSetup = n;
       notifyListeners();
       return;
     }
@@ -2794,7 +3353,11 @@ class Adi2Controller extends ChangeNotifier {
       if (id == null) return;
       _send(buildLoadSetup(id, n));
       await Future<void>.delayed(const Duration(milliseconds: 400));
-      if (session == _connectionSession) requestAll();
+      if (session == _connectionSession) {
+        _lastLoadedSetup = n;
+        requestAll();
+        notifyListeners();
+      }
     });
   }
 
@@ -2877,6 +3440,7 @@ class Adi2Controller extends ChangeNotifier {
     _hostRetry?.cancel();
     hostDiscovery.dispose();
     _hostRx?.cancel();
+    _hostTx?.cancel();
     host.removeListener(_hostChanged);
     host.dispose();
     _connectionSession++;
@@ -2898,3 +3462,6 @@ class Adi2Controller extends ChangeNotifier {
     super.dispose();
   }
 }
+
+/// Hinweise rund um Mute (Text in der Oberfläche, `muteNoteText`).
+enum MuteNote { phonesPlugged, mutedWithLine, mutesAll }

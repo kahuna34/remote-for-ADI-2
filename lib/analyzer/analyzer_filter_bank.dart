@@ -3,11 +3,16 @@ import 'dart:typed_data';
 
 import 'analyzer_dsp.dart';
 
+/// Shared streaming stereo filter interface.
+abstract class AnalyzerFilter {
+  double process(double value, int channel);
+}
+
 /// Fourth-order bandpass from a second-order Butterworth lowpass prototype.
 /// Prewarp the IEC base-10 edges, anchor the nominal centre and use the narrower
 /// allowed bandwidth. This is an engineering filter bank, not a claim of
 /// IEC 61260 instrument certification.
-class AnalyzerBandFilter {
+class AnalyzerBandFilter implements AnalyzerFilter {
   AnalyzerBandFilter(double centre, double ratio, int rate) {
     final lo = math.tan(math.pi * centre / ratio / rate);
     final hi = math.tan(
@@ -55,6 +60,7 @@ class AnalyzerBandFilter {
 
   /// Both biquad sections inlined (transposed direct form II, numerator
   /// x[n] − x[n−2]); the per-sample hot path avoids calls and boxed doubles.
+  @override
   double process(double value, int channel) {
     final z = channel * 4;
     final a = value + _state[z];
@@ -67,6 +73,34 @@ class AnalyzerBandFilter {
   }
 }
 
+/// Fourth-order Butterworth lowpass with unity DC gain (two biquads).
+class AnalyzerLowpassFilter implements AnalyzerFilter {
+  AnalyzerLowpassFilter(double cutoff, int rate) {
+    final g = math.tan(math.pi * cutoff / rate);
+    for (final q in [0.541196100146197, 1.306562964876377]) {
+      final denominator = 1 + g / q + g * g;
+      _b0.add(g * g / denominator);
+      _a1.add(2 * (g * g - 1) / denominator);
+      _a2.add((1 - g / q + g * g) / denominator);
+    }
+  }
+  final _b0 = <double>[], _a1 = <double>[], _a2 = <double>[];
+  final _state = Float64List(8);
+
+  @override
+  double process(double value, int channel) {
+    for (var section = 0; section < 2; section++) {
+      final i = channel * 4 + section * 2;
+      final input = value * _b0[section];
+      final output = input + _state[i];
+      _state[i] = 2 * input - _a1[section] * output + _state[i + 1];
+      _state[i + 1] = input - _a2[section] * output;
+      value = output;
+    }
+    return value;
+  }
+}
+
 class _BandBiquad {
   _BandBiquad(this.a1, this.a2);
   final double a1, a2;
@@ -76,29 +110,36 @@ class _BandBiquad {
 /// allpass supplies a quadrature signal at each centre, removing the twice-tone
 /// RMS ripple without a slow bass integrator. The RMS-to-sine reference factor
 /// 2 makes a full-scale centre sine read 0 dB in its band.
+/// DC uses mean-square reference (factor 1); its allpass is tuned to the cutoff.
 /// Max-L/R preserves hard-panned signals and opposite-polarity stereo.
 class AnalyzerFilterBank {
   AnalyzerFilterBank(this.rate, this.resolution)
     : filters = List.generate(
         resolution.count,
-        (i) => AnalyzerBandFilter(
-          resolution.centre(i),
-          resolution.edgeRatio,
-          rate,
-        ),
+        (i) => i == 0
+            ? AnalyzerLowpassFilter(resolution.dcCutoff, rate)
+            : AnalyzerBandFilter(
+                resolution.centre(i),
+                resolution.edgeRatio,
+                rate,
+              ),
       ),
       _power = Float64List(resolution.count * 2),
       _quadrature = Float64List(resolution.count * 2),
       _allpass = Float64List.fromList(
         List.generate(resolution.count, (i) {
-          final t = math.tan(math.pi * resolution.centre(i) / rate);
+          final t = math.tan(
+            math.pi *
+                (i == 0 ? resolution.dcCutoff : resolution.centre(i)) /
+                rate,
+          );
           return (t - 1) / (t + 1);
         }),
       ),
       _alpha = 1 - math.exp(-1 / (rate * 0.005));
   final int rate;
   final AnalyzerBandResolution resolution;
-  final List<AnalyzerBandFilter> filters;
+  final List<AnalyzerFilter> filters;
   // Interleaved [band * 2 + channel].
   final Float64List _power, _quadrature;
   final Float64List _allpass;
@@ -122,7 +163,15 @@ class AnalyzerFilterBank {
   List<double> get levels => List.generate(
     filters.length,
     (band) => amplitudeDb(
-      math.sqrt(2 * math.max(_power[band * 2], _power[band * 2 + 1])),
+      math.sqrt(
+        math.max(
+          0,
+          math.max(
+            (band == 0 ? 1 : 2) * _power[band * 2],
+            (band == 0 ? 1 : 2) * _power[band * 2 + 1],
+          ),
+        ),
+      ),
     ),
   );
 }

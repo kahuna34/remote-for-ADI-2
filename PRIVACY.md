@@ -2,13 +2,15 @@
 
 Remote for ADI-2 and Remote for ADI-2 Host
 
-Last updated: 2026-11-12. Responsible: Markus Rass
+Last updated: 2026-12-15. Responsible: Markus Rass
 
 No account, advertising, analytics or tracking services. The software does not send data to the developer.
 
 USB MIDI: Control data is exchanged only between the app or host and the ADI-2.
 
 Host: Local network connections use WebSockets (default port 47321, another port if occupied). mDNS exposes the computer name, host ID and port on the network. Pairing uses a code and a saved key. Control data stays on the local network in this use. MIDI and initial pairing are unencrypted; use a trusted network and do not expose the host port to the internet.
+
+The browser connection uses unencrypted HTTP on the local network. HTTP is the default (port 80, fallback 47322). Pairing uses a code and a stored key. HTTPS with a self-signed certificate is optional. When browser access is enabled, mDNS advertises adi2-host.local (adi2-host-2.local, etc. on name conflicts) and the LAN IPv4 addresses to the local network. The QR code and primary link use the LAN IP; the network name is a secondary address. Selecting Browser in the pairing window enables access; it can be disabled under Advanced.
 
 Updates: Automatic checks can be disabled and ask api.github.com for the latest release at most once a day. Additional manual checks are possible. GitHub receives the IP address and technical HTTP request data (including the app user agent), no device values or pairing keys. Downloads open in the browser only when requested. GitHub privacy statement: https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement
 

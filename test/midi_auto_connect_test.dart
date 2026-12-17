@@ -13,6 +13,39 @@ void main() {
         platform,
       ).map((d) => d.name).toList();
 
+  test('Round 26: mixed RME ports only select complete ADI-2 model names', () {
+    const rejected = [
+      'HDSPe MADI FX',
+      'HDSPe FX MADI2 MIDI',
+      'MADI 2',
+      'UFX III',
+      'Fireface UFX III MIDI',
+    ];
+    const accepted = [
+      'ADI-2/4 Pro EX',
+      '2- ADI-2/4 Pro SE',
+      'ADI-2 Pro',
+      'ADI-2 DAC',
+      'MIDIIN2 (ADI-2 Pro)',
+      'adi2 Pro',
+      'ADI 2 DAC',
+    ];
+    for (final platform in TargetPlatform.values) {
+      for (final name in rejected) {
+        expect(names([_device(name)], platform), isEmpty, reason: name);
+      }
+      for (final name in accepted) {
+        expect(names([_device(name)], platform), [name], reason: name);
+      }
+      expect(
+        names([
+          for (final name in [...rejected, ...accepted]) _device(name),
+        ], platform),
+        accepted,
+      );
+    }
+  });
+
   test('ADI-2 im Namen wird auf allen Plattformen erkannt', () {
     final devices = [_device('Keyboard'), _device('ADI-2 DAC (52000000)')];
     for (final platform in TargetPlatform.values) {

@@ -7,18 +7,30 @@ import '../l10n/l10n.dart';
 import 'eq_display_mode.dart';
 import 'signal_flow_data.dart';
 import 'theme.dart';
+import 'desktop/desktop_popup.dart';
 
-Future<void> showSignalFlow(BuildContext context, SignalFlowMode mode) =>
-    showModalBottomSheet<void>(
+Future<void> showSignalFlow(BuildContext context, SignalFlowMode mode) {
+  if (usesDesktopPopups) {
+    return showDesktopPopup<void>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: false,
-      builder: (_) => FractionallySizedBox(
-        heightFactor: 0.94,
+      width: 1100,
+      builder: (ctx) => SizedBox(
+        height: math.min(540.0, MediaQuery.sizeOf(ctx).height - 160),
         child: SignalFlowSheet(initialMode: mode),
       ),
     );
+  }
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: false,
+    builder: (_) => FractionallySizedBox(
+      heightFactor: 0.94,
+      child: SignalFlowSheet(initialMode: mode),
+    ),
+  );
+}
 
 class _Selection {
   const _Selection(this.mode, {this.usbMulti = false});

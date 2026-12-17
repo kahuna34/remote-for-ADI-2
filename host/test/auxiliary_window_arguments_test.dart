@@ -30,6 +30,25 @@ void main() {
       expect(() => AuxiliaryWindowArguments.parse(args), throwsFormatException);
     }
   });
+  test('stable window identity is independent from its initial device', () {
+    final a = 'a' * 64, b = 'b' * 64;
+    final args = AuxiliaryWindowArguments.parse([
+      '--window=device',
+      '--device=$a',
+      '--window-id=$b',
+    ])!;
+    expect(args.deviceId, a);
+    expect(args.windowId, b);
+    for (final flags in [
+      ['--window=device', '--window-id=invalid'],
+      ['--window=device', '--window-id=$b', '--window-id=$a'],
+    ]) {
+      expect(
+        () => AuxiliaryWindowArguments.parse(flags),
+        throwsFormatException,
+      );
+    }
+  });
   final credentials = HostCredentials(
     const HostEndpoint(
       id: 'local',

@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+
+import 'release_fetcher.dart'
+    if (dart.library.js_interop) 'release_fetcher_web.dart';
+export 'release_fetcher.dart'
+    if (dart.library.js_interop) 'release_fetcher_web.dart';
 
 enum UpdatePlatform { android, macos, windows, linux, other }
 
@@ -33,30 +37,14 @@ bool isNewerVersion(String installed, String candidate) {
   return false;
 }
 
-Future<String> fetchLatestRelease() async {
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
-  try {
-    return await (() async {
-      final request = await client.getUrl(
-        Uri.https(
-          'api.github.com',
-          '/repos/kahuna34/remote-for-ADI-2/releases/latest',
-        ),
-      );
-      request.headers.set('Accept', 'application/vnd.github+json');
-      request.headers.set('User-Agent', 'Remote-for-ADI-2');
-      final response = await request.close();
-      if (response.statusCode != 200) {
-        throw HttpException('HTTP ${response.statusCode}');
-      }
-      return response.transform(utf8.decoder).join();
-    })().timeout(const Duration(seconds: 10));
-  } finally {
-    client.close(force: true);
-  }
-}
-
 /// Version am Ende eines Dateinamens, z. B. „…-macOS-1.2.1.zip“ → „1.2.1“.
+/// Installationsort des .deb-Pakets (tools/linux/build_deb.sh).
+const linuxDebInstallDir = '/opt/remote-for-adi2/';
+
+/// Ob dieses Programm aus dem .deb-Paket läuft.
+bool isLinuxDebInstall(String executable) =>
+    executable.startsWith(linuxDebInstallDir);
+
 String? assetVersion(String name) =>
     RegExp(r'-(\d+\.\d+\.\d+)\.[A-Za-z0-9]+$').firstMatch(name)?.group(1);
 
@@ -77,6 +65,7 @@ class UpdateCheck {
     DateTime Function()? clock,
     this.enabled = true,
     this.host = false,
+    this.linuxDeb = false,
     this.lastCheck,
     this.skippedVersion,
     this.onState,
@@ -86,6 +75,9 @@ class UpdateCheck {
   final String installedVersion;
   final UpdatePlatform platform;
   final bool host;
+
+  /// Linux: als .deb installiert, Updates daher als .deb anbieten.
+  final bool linuxDeb;
   final ReleaseFetcher fetcher;
   final DateTime Function() clock;
   final Future<void> Function()? onState;
@@ -145,7 +137,10 @@ class UpdateCheck {
           ('Remote-for-ADI-2-Host-Windows-Setup', '.exe'),
           ('Remote-for-ADI-2-Host-Windows', '.zip'),
         ],
-        UpdatePlatform.linux => [('Remote-for-ADI-2-Linux-', '.AppImage')],
+        UpdatePlatform.linux => [
+          if (linuxDeb) ('Remote-for-ADI-2-Linux-', '.deb'),
+          ('Remote-for-ADI-2-Linux-', '.AppImage'),
+        ],
         UpdatePlatform.other => <(String, String)>[],
       };
       final assets = [

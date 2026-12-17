@@ -1,3 +1,5 @@
+import 'desktop/desktop_popup.dart';
+
 import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
@@ -7,7 +9,7 @@ import 'theme.dart';
 /// Same wording as the repository privacy notices.
 List<String> privacyParagraphs() => [
   tr('Remote for ADI-2 und Remote for ADI-2 Host'),
-  tr('Stand: 2026-11-12. Verantwortlich: Markus Rass'),
+  tr('Stand: 2026-12-15. Verantwortlich: Markus Rass'),
   tr(
     'Kein Konto, keine Werbung, keine Analyse- oder Tracking-Dienste. Die Software übermittelt keine Daten an den Entwickler.',
   ),
@@ -16,6 +18,9 @@ List<String> privacyParagraphs() => [
   ),
   tr(
     'Host: Für die Verbindung im lokalen Netzwerk werden WebSockets verwendet (Standardport 47321, bei Belegung ein anderer Port). mDNS macht Computername, Host-ID und Port im Netz sichtbar. Kopplung erfolgt per Code und gespeichertem Schlüssel. Steuerdaten bleiben bei dieser Nutzung im lokalen Netz. MIDI und Erstkopplung sind unverschlüsselt; nutze ein vertrauenswürdiges Netz und gib den Host-Port nicht ins Internet frei.',
+  ),
+  tr(
+    'Browser-Verbindung per HTTP im lokalen Netz unverschlüsselt. Standardmäßig wird HTTP verwendet (Port 80, ersatzweise 47322). Die Kopplung erfolgt per Code und gespeichertem Schlüssel. HTTPS mit selbstsigniertem Zertifikat ist optional. Bei aktiviertem Browser-Zugriff veröffentlicht mDNS adi2-host.local (bei Namenskonflikten adi2-host-2.local usw.) und die LAN-IPv4-Adressen im lokalen Netz. QR-Code und Haupt-Link verwenden die LAN-IP; der Netzwerkname ist eine zweite Adresse. Bei Auswahl von Browser im Kopplungsfenster wird der Zugang aktiviert; unter Erweitert kann er ausgeschaltet werden.',
   ),
   if (!isPlayStoreBuild)
     tr(
@@ -46,7 +51,8 @@ class PrivacyPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: AppLang.instance,
-    builder: (context, _) => Scaffold(
+    builder: (context, _) => DesignPageFrame(
+      desktop: usesDesktopPopups,
       appBar: AppBar(title: Text(tr('Datenschutz'))),
       body: SafeArea(
         child: Center(

@@ -108,42 +108,59 @@ List<ParamDef> outputParams(
   required bool phones,
   bool ess = false,
   bool ph34 = false,
+  int? basicMode,
 }) {
-  final source = switch (v) {
-    Adi2Variant.dac => const ParamDef(
-      OutIdx.source,
-      'Quelle',
-      max: 5,
-      options: [
-        'Auto',
-        'SPDIF coax',
-        'Optical',
-        'USB',
-        'USB (Rec coax)',
-        'USB (Rec opt.)',
-      ],
-    ),
-    Adi2Variant.pro4ex => const ParamDef(
-      OutIdx.source,
-      'Quelle',
-      max: 6,
-      options: [
-        'Auto',
-        'AES',
-        'SPDIF',
-        'Analog',
-        'USB 1/2',
-        'USB 3/4',
-        'ADAT 3/4',
-      ],
-    ),
-    _ => const ParamDef(
-      OutIdx.source,
-      'Quelle',
-      max: 5,
-      options: ['Auto', 'AES', 'SPDIF', 'Analog', 'USB 1/2', 'USB 3/4'],
-    ),
-  };
+  final source = !v.isDac && basicMode == 5
+      ? const ParamDef(
+          OutIdx.source,
+          'Quelle',
+          max: 6,
+          // MIDI v1.2 row 85; no separate EX DAC-mode row is specified.
+          options: [
+            'Auto',
+            'AES',
+            'SPDIF coax',
+            'Optical',
+            'Analog',
+            'USB 1/2',
+            'USB 3/4',
+          ],
+        )
+      : switch (v) {
+          Adi2Variant.dac => const ParamDef(
+            OutIdx.source,
+            'Quelle',
+            max: 5,
+            options: [
+              'Auto',
+              'SPDIF coax',
+              'Optical',
+              'USB',
+              'USB (Rec coax)',
+              'USB (Rec opt.)',
+            ],
+          ),
+          Adi2Variant.pro4ex when phones && ph34 => const ParamDef(
+            OutIdx.source,
+            'Quelle',
+            max: 6,
+            options: [
+              'Auto',
+              'AES',
+              'SPDIF',
+              'Analog',
+              'USB 1/2',
+              'USB 3/4',
+              'ADAT 3/4',
+            ],
+          ),
+          _ => const ParamDef(
+            OutIdx.source,
+            'Quelle',
+            max: 5,
+            options: ['Auto', 'AES', 'SPDIF', 'Analog', 'USB 1/2', 'USB 3/4'],
+          ),
+        };
   final ref = phones
       ? (v.isPro4
             ? const ParamDef(
@@ -492,6 +509,7 @@ abstract final class DevIdx {
   static const meterColor = 33;
   static const clockSource = 15;
   static const sampleRate = 16;
+  static const srcMode = 41;
   static const loadVolumeWithSetup = 62;
   static const doToggleOutputs = 63;
 }
@@ -585,7 +603,7 @@ List<ParamDef> deviceParams(Adi2Variant v, {bool ess = false}) {
           ),
     const ParamDef(
       DevIdx.sampleRate,
-      'Sample Rate (Anzeige)',
+      'Sample Rate',
       max: 9,
       def: 1,
       options: [
@@ -610,7 +628,7 @@ List<ParamDef> deviceParams(Adi2Variant v, {bool ess = false}) {
       ),
     if (notDac)
       const ParamDef(
-        41,
+        DevIdx.srcMode,
         'SRC-Modus',
         max: 2,
         def: 2,

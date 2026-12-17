@@ -50,7 +50,24 @@ List<double> _unpack(Object? value, {bool linear = false, int max = 1100}) {
 List<double> _through(List<double> bins, double spacing, double hz) =>
     bins.take(math.min(bins.length, (hz / spacing).ceil() + 1)).toList();
 
-Map<String, dynamic> encodeHostAnalyzerFrame(AnalyzerFrame f) => {
+// Capabilities select the receiver's grid; incoming counts are inferred from data.
+List<double> _wireBands(AnalyzerFrame f, double minFrequency, bool dcBand) {
+  final bands = normalizeAnalyzerBands(f.bandLevels, f.bandResolution);
+  if (bands.isEmpty) return bands;
+  return bands.sublist(
+    minFrequency == 20
+        ? 1 + 2 * f.bandResolution.bandsPerOctave ~/ 3
+        : dcBand
+        ? 0
+        : 1,
+  );
+}
+
+Map<String, dynamic> encodeHostAnalyzerFrame(
+  AnalyzerFrame f, {
+  double minFrequency = 16,
+  bool dcBand = true,
+}) => {
   'v': 1,
   'sampleRate': f.sampleRate,
   'seconds': f.seconds,
@@ -62,7 +79,7 @@ Map<String, dynamic> encodeHostAnalyzerFrame(AnalyzerFrame f) => {
     f.bassSpectrum.isEmpty ? [] : _through(f.bassSpectrum, f.bassBinHz, 400),
     linear: true,
   ),
-  'bands': _pack(f.bandLevels),
+  'bands': _pack(_wireBands(f, minFrequency, dcBand)),
   'meters': _pack([...f.peak, ...f.rms, ...f.displayPeak, ...f.displayRms]),
   'clip': (f.clipped[0] ? 1 : 0) | (f.clipped[1] ? 2 : 0),
 };
@@ -85,7 +102,10 @@ AnalyzerFrame decodeHostAnalyzerFrame(Map<dynamic, dynamic> m) {
   final resolution = hostAnalyzerResolution(m['bandResolution']);
   final spectrum = _unpack(m['spectrum'], linear: true);
   final bass = _unpack(m['bass'], linear: true, max: 128);
-  final bands = _unpack(m['bands'], max: 128);
+  final bands = normalizeAnalyzerBands(
+    _unpack(m['bands'], max: 128),
+    resolution,
+  );
   final meters = _unpack(m['meters'], max: 8);
   final clip = m['clip'];
   if (spectrum.length < 2 ||
@@ -134,6 +154,8 @@ Map<String, dynamic> encodeHostAnalyzerFrameV2(
   AnalyzerFrame f, {
   bool bars = false,
   bool levelsOnly = false,
+  double minFrequency = 16,
+  bool dcBand = true,
 }) {
   var line = <double>[];
   if (!bars && !levelsOnly) {
@@ -141,29 +163,32 @@ Map<String, dynamic> encodeHostAnalyzerFrameV2(
       analyzerLineDb(f.spectrum),
       f.binHz,
       hostAnalyzerColumns,
+      minFrequency: minFrequency,
     );
     if (f.bassSpectrum.isNotEmpty && f.bassBinHz > 0) {
       final bass = logSpectrumDb(
         analyzerLineDb(f.bassSpectrum),
         f.bassBinHz,
         hostAnalyzerColumns,
+        minFrequency: minFrequency,
       );
       for (var i = 0; i < line.length; i++) {
-        final blend = ((frequencyAt(i / (line.length - 1)) - 250) / 100).clamp(
-          0.0,
-          1.0,
-        );
+        final hz =
+            minFrequency *
+            math.pow(20000 / minFrequency, i / (line.length - 1));
+        final blend = ((hz - 250) / 100).clamp(0.0, 1.0);
         line[i] = bass[i] * (1 - blend) + line[i] * blend;
       }
     }
   }
   return {
     'v': 2,
+    if (minFrequency == 16) 'minHz': 16,
     'ms': (f.seconds * 1000).round().clamp(1, 2000),
     'r': f.bandResolution.bandsPerOctave,
     if (levelsOnly) 'l': true,
     if (!bars && !levelsOnly) 's': _pack8(line),
-    if (bars && !levelsOnly) 'b': _pack8(f.bandLevels),
+    if (bars && !levelsOnly) 'b': _pack8(_wireBands(f, minFrequency, dcBand)),
     'm': _pack8([...f.peak, ...f.rms, ...f.displayPeak, ...f.displayRms]),
     'c': (f.clipped[0] ? 1 : 0) | (f.clipped[1] ? 2 : 0),
   };
@@ -175,7 +200,14 @@ AnalyzerFrame _decodeV2(Map<dynamic, dynamic> m) {
   final line = m.containsKey('s')
       ? _unpack8(m['s'], hostAnalyzerColumns)
       : <double>[];
-  final bands = m.containsKey('b') ? _unpack8(m['b'], 128) : <double>[];
+  final bands = normalizeAnalyzerBands(
+    m.containsKey('b') ? _unpack8(m['b'], 128) : <double>[],
+    resolution,
+  );
+  final minFrequency = m['minHz'] ?? 20;
+  if (minFrequency != 16 && minFrequency != 20) {
+    throw const FormatException('Analyzer frequency axis');
+  }
   final meters = _unpack8(m['m'], 8);
   if (rate is! int ||
       rate < 40000 ||
@@ -196,7 +228,18 @@ AnalyzerFrame _decodeV2(Map<dynamic, dynamic> m) {
     sampleRate: rate,
     seconds: ms / 1000,
     logSpectrum: true,
-    spectrum: line.map((v) => math.pow(10, v / 20).toDouble()).toList(),
+    spectrum: List.generate(line.length, (i) {
+      var db = line[i];
+      if (minFrequency == 20) {
+        final hz = frequencyAt(i / (line.length - 1));
+        if (hz < 20) return 0.0; // Old host has no sub-20-Hz line data.
+        final x = math.log(hz / 20) / math.log(1000) * (line.length - 1);
+        final lo = x.floor().clamp(0, line.length - 1);
+        final hi = math.min(lo + 1, line.length - 1);
+        db = line[lo] + (line[hi] - line[lo]) * (x - lo);
+      }
+      return math.pow(10, db / 20).toDouble();
+    }),
     bandResolution: resolution,
     bandLevels: bands,
     peak: meters.sublist(0, 2),
@@ -205,4 +248,57 @@ AnalyzerFrame _decodeV2(Map<dynamic, dynamic> m) {
     meterRms: meters.sublist(6, 8),
     clipped: [clip & 1 != 0, clip & 2 != 0],
   );
+}
+
+/// Optional extension shared by v1/v2; old peers ignore these fields.
+Map<String, dynamic> encodeCapturePairMeters(
+  Map<int, AnalyzerFrame> frames,
+) => {
+  for (final entry in frames.entries)
+    '${entry.key}': {
+      'meters': _pack([
+        ...entry.value.peak,
+        ...entry.value.rms,
+        ...entry.value.displayPeak,
+        ...entry.value.displayRms,
+      ]),
+      'clip':
+          (entry.value.clipped[0] ? 1 : 0) | (entry.value.clipped[1] ? 2 : 0),
+    },
+};
+
+Map<int, AnalyzerFrame> decodeCapturePairMeters(
+  Object? value,
+  int channels,
+  int rate,
+  double seconds,
+) {
+  if (value == null) return {};
+  if (value is! Map || value.length > channels ~/ 2) {
+    throw const FormatException('Analyzer pair meters');
+  }
+  final result = <int, AnalyzerFrame>{};
+  for (final entry in value.entries) {
+    final pair = int.tryParse('${entry.key}');
+    final row = entry.value;
+    if (pair == null || pair < 0 || pair >= channels ~/ 2 || row is! Map) {
+      throw const FormatException('Analyzer pair index');
+    }
+    final meters = _unpack(row['meters'], max: 8);
+    final clip = row['clip'];
+    if (meters.length != 8 || clip is! int || clip < 0 || clip > 3) {
+      throw const FormatException('Analyzer pair meter shape');
+    }
+    result[pair] = AnalyzerFrame(
+      sampleRate: rate,
+      spectrum: const [],
+      peak: meters.sublist(0, 2),
+      rms: meters.sublist(2, 4),
+      meterPeak: meters.sublist(4, 6),
+      meterRms: meters.sublist(6, 8),
+      clipped: [clip & 1 != 0, clip & 2 != 0],
+      seconds: seconds,
+    );
+  }
+  return result;
 }

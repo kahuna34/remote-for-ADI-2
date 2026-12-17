@@ -1,3 +1,5 @@
+import 'desktop/desktop_popup.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -16,11 +18,37 @@ import '../eq/eq_math.dart';
 import '../eq/eq_model.dart';
 import '../eq/eq_plot_scale.dart';
 import '../protocol/adi2_params.dart';
+import '../protocol/adi2_codec.dart';
 import 'theme.dart';
 import 'eq_display_mode.dart';
+import 'desktop/desktop_widgets.dart';
 import 'responsive_layout.dart';
 
+import 'package:flutter/services.dart';
+import 'package:flutter/semantics.dart';
+
 part 'eq_fullscreen.dart';
+part 'desktop/desktop_eq_panel.dart';
+
+/// Erklärt den Geräteschalter „Bass/Treble mit Preset laden“ (je Ausgang).
+Future<void> showLoadBtInfo(BuildContext context) => showDesktopDialog<void>(
+  context: context,
+  builder: (ctx) => AlertDialog(
+    key: const ValueKey('load-bt-info-dialog'),
+    title: Text(tr('B/T mit Preset laden')),
+    content: SizedBox(
+      width: 440,
+      child: Text(
+        tr(
+          'Ein: Beim Laden eines EQ-Presets übernimmt das Gerät auch Bass und Treble aus dem Preset. Aus: Bass und Treble bleiben beim Preset-Wechsel, wie sie sind. Die Einstellung gilt je Ausgang und wird im Gerät gespeichert.',
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('OK'))),
+    ],
+  ),
+);
 
 /// Equalizer für einen Kanal (Ausgang oder Eingang).
 /// [channelAddr]: 0 Eingang, 3 Line, 6 Phones 1/2, 9 Phones 3/4.
@@ -31,20 +59,32 @@ class EqPage extends StatefulWidget {
     required this.channelAddr,
     required this.title,
     this.embedded = false,
+    this.desktop = false,
+    this.desktopPresets = true,
+    this.desktopFullscreen = false,
+    this.initialBand = 0,
+    this.initialRight = false,
   });
   final Adi2Controller ctrl;
   final int channelAddr;
   final String title;
   final bool embedded;
+  final bool desktop;
+  final bool desktopPresets;
+  final bool desktopFullscreen;
+  final int initialBand;
+  final bool initialRight;
 
   @override
   State<EqPage> createState() => _EqPageState();
 }
 
 class _EqPageState extends State<EqPage> {
-  int _band = 0;
-  bool _right = false;
+  late int _band = widget.initialBand;
+  late bool _right = widget.initialRight;
   bool _includeBassTreble = true;
+  int _desktopPresetBank = 0;
+  int? _desktopLastPreset;
 
   Adi2Controller get c => widget.ctrl;
   int get _left => widget.channelAddr + 1;
@@ -57,6 +97,8 @@ class _EqPageState extends State<EqPage> {
       ) !=
       0;
   int get _eqAddr => (_dual && _right) ? _rightAddr : _left;
+
+  void _desktopRefresh(VoidCallback action) => setState(action);
 
   int _v(int addr, int idx, int def) => c.eqValue(addr, idx) ?? def;
 
@@ -71,6 +113,7 @@ class _EqPageState extends State<EqPage> {
             body: Center(child: Text(tr('Nicht verbunden'))),
           );
         }
+        if (widget.desktop) return _buildDesktopEq(context);
         final enabled = _v(_left, EqIdx2.enable, 0) != 0;
         final presetSel = _v(_left, EqIdx2.presetSelect, 0);
         final editor = SafeArea(
@@ -106,7 +149,7 @@ class _EqPageState extends State<EqPage> {
                     ),
                   ),
                   const SizedBox(width: 10),
-                  Switch(
+                  designSwitch(
                     value: enabled,
                     onChanged: (on) => c.set(_left, EqIdx2.enable, on ? 1 : 0),
                   ),
@@ -197,7 +240,7 @@ class _EqPageState extends State<EqPage> {
   }
 
   Future<void> _confirmReset() async {
-    final ok = await showDialog<bool>(
+    final ok = await showDesktopDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(tr('EQ zurücksetzen?')),
@@ -237,35 +280,75 @@ class _EqPageState extends State<EqPage> {
 
   Future<void> _pickPreset(int sel) async {
     final max = c.variant!.isPro4 ? 23 : 22;
-    final picked = await showModalBottomSheet<int>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.6,
-        builder: (ctx, sc) => ListView(
-          controller: sc,
-          children: [
-            if (AppSettings.instance.eqLibraryEnabled)
-              ListTile(
-                title: Text(tr('Bibliothek …')),
-                onTap: () => Navigator.pop(ctx, -1),
+    final picked = usesDesktopPopups
+        ? await showDesktopChoice<int>(
+            context: context,
+            title: tr('Presets'),
+            value: sel,
+            items: [
+              for (var i = 0; i <= max; i++)
+                DesktopChoiceItem(
+                  i,
+                  _presetLabel(i),
+                  enabled: i != 1 || sel == 1,
+                ),
+            ],
+          )
+        : await showDesktopPopup<int>(
+            context: context,
+            isScrollControlled: true,
+            builder: (ctx) => DraggableScrollableSheet(
+              expand: false,
+              initialChildSize: 0.6,
+              builder: (ctx, sc) => ListView(
+                controller: sc,
+                children: [
+                  // Gerätewert je Ausgang; bleibt beim Preset-Wechsel stehen.
+                  if (c.value(_left, EqIdx2.loadBtWithPreset) != null)
+                    ListenableBuilder(
+                      listenable: c,
+                      builder: (ctx, _) => ListTile(
+                        key: const ValueKey('eq-load-bt-row'),
+                        title: Row(
+                          children: [
+                            Flexible(child: Text(tr('B/T mit Preset laden'))),
+                            IconButton(
+                              key: const ValueKey('eq-load-bt-info'),
+                              tooltip: tr('Info'),
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.info_outline, size: 20),
+                              onPressed: () => showLoadBtInfo(ctx),
+                            ),
+                          ],
+                        ),
+                        trailing: designSwitch(
+                          key: const ValueKey('eq-load-bt-toggle'),
+                          value: _v(_left, EqIdx2.loadBtWithPreset, 0) == 1,
+                          onChanged: (on) =>
+                              c.set(_left, EqIdx2.loadBtWithPreset, on ? 1 : 0),
+                        ),
+                      ),
+                    ),
+                  if (AppSettings.instance.eqLibraryEnabled)
+                    ListTile(
+                      title: Text(tr('Bibliothek …')),
+                      onTap: () => Navigator.pop(ctx, -1),
+                    ),
+                  // Immer dieselben Zeilen: Erschiene „Temp“ nur zeitweise, rutschten
+                  // die Presets darunter und ein Tipp träfe das falsche.
+                  for (var i = 0; i <= max; i++)
+                    ListTile(
+                      enabled: i != 1 || sel == 1,
+                      title: Text(_presetLabel(i)),
+                      trailing: i == sel
+                          ? const Icon(Icons.check, color: Palette.amber)
+                          : null,
+                      onTap: () => Navigator.pop(ctx, i),
+                    ),
+                ],
               ),
-            // Immer dieselben Zeilen: Erschiene „Temp“ nur zeitweise, rutschten
-            // die Presets darunter und ein Tipp träfe das falsche.
-            for (var i = 0; i <= max; i++)
-              ListTile(
-                enabled: i != 1 || sel == 1,
-                title: Text(_presetLabel(i)),
-                trailing: i == sel
-                    ? const Icon(Icons.check, color: Palette.amber)
-                    : null,
-                onTap: () => Navigator.pop(ctx, i),
-              ),
-          ],
-        ),
-      ),
-    );
+            ),
+          );
     if (!mounted || picked == null) return;
     if (picked == -1) {
       final preset = await Navigator.push<AppEqPreset>(
@@ -311,57 +394,82 @@ class _EqPageState extends State<EqPage> {
     final nameCtl = TextEditingController(text: c.presetName(slot));
     final route = DialogRoute<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setD) => AlertDialog(
-          title: Text(tr('Als Preset speichern')),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              DropdownButton<int>(
-                value: slot,
-                isExpanded: true,
-                dropdownColor: Palette.surf2,
-                items: [
-                  for (var n = 0; n < 20; n++)
-                    DropdownMenuItem(
-                      value: n,
-                      child: Text(
-                        trf('Preset {n}: {name}', {
-                          'n': n + 1,
-                          'name': c.presetName(n),
-                        }),
-                      ),
+      builder: (ctx) => Theme(
+        data: usesDesktopPopups ? desktopPopupTheme(ctx) : Theme.of(ctx),
+        child: StatefulBuilder(
+          builder: (ctx, setD) => AlertDialog(
+            title: Text(tr('Als Preset speichern')),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (usesDesktopPopups)
+                  SizedBox(
+                    width: 360,
+                    child: DesktopDropdown<int>(
+                      value: slot,
+                      items: [
+                        for (var n = 0; n < 20; n++)
+                          DesktopChoiceItem(
+                            n,
+                            trf('Preset {n}: {name}', {
+                              'n': n + 1,
+                              'name': c.presetName(n),
+                            }),
+                          ),
+                      ],
+                      onChanged: (n) => setD(() {
+                        slot = n;
+                        nameCtl.text = c.presetName(n);
+                      }),
                     ),
-                ],
-                onChanged: (n) => setD(() {
-                  slot = n!;
-                  nameCtl.text = c.presetName(n);
-                }),
+                  )
+                else
+                  DropdownButton<int>(
+                    value: slot,
+                    isExpanded: true,
+                    dropdownColor: Palette.surf2,
+                    items: [
+                      for (var n = 0; n < 20; n++)
+                        DropdownMenuItem(
+                          value: n,
+                          child: Text(
+                            trf('Preset {n}: {name}', {
+                              'n': n + 1,
+                              'name': c.presetName(n),
+                            }),
+                          ),
+                        ),
+                    ],
+                    onChanged: (n) => setD(() {
+                      slot = n!;
+                      nameCtl.text = c.presetName(n);
+                    }),
+                  ),
+                TextField(
+                  controller: nameCtl,
+                  maxLength: 16,
+                  decoration: InputDecoration(labelText: tr('Name')),
+                ),
+                Text(
+                  c.offline
+                      ? tr('Das Preset in der App wird überschrieben.')
+                      : tr('Das Preset im Gerät wird überschrieben.'),
+                  style: ts(13, color: Palette.muted),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(tr('Abbrechen')),
               ),
-              TextField(
-                controller: nameCtl,
-                maxLength: 16,
-                decoration: InputDecoration(labelText: tr('Name')),
-              ),
-              Text(
-                c.offline
-                    ? tr('Das Preset in der App wird überschrieben.')
-                    : tr('Das Preset im Gerät wird überschrieben.'),
-                style: ts(13, color: Palette.muted),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(tr('Speichern')),
               ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(tr('Abbrechen')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(tr('Speichern')),
-            ),
-          ],
         ),
       ),
     );
@@ -523,7 +631,7 @@ class EqBandControls extends StatelessWidget {
                           'band': b.label,
                           'typ': tr(b.typeName(typeRaw)),
                         }),
-                  style: ts(16, weight: 600),
+                  style: (usesDesktopPopups ? dts : ts)(16, weight: 600),
                 ),
               ),
             ],
@@ -540,15 +648,21 @@ class EqBandControls extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(tr('Bass und Treble aktiv'), style: ts(15)),
+                        Text(
+                          tr('Bass und Treble aktiv'),
+                          style: (usesDesktopPopups ? dts : ts)(15),
+                        ),
                         Text(
                           tr('Schaltet Bass und Treble gemeinsam ein oder aus'),
-                          style: ts(12, color: Palette.muted),
+                          style: (usesDesktopPopups ? dts : ts)(
+                            12,
+                            color: Palette.muted,
+                          ),
                         ),
                       ],
                     ),
                   ),
-                  Switch(
+                  designSwitch(
                     value: bassTrebleEnabled,
                     onChanged: onBassTrebleEnabled,
                   ),
@@ -612,7 +726,9 @@ class _ParamRow extends StatelessWidget {
         inactiveTrackColor: Palette.surf2,
         overlayColor: color.withValues(alpha: 0.15),
         trackHeight: 3,
-        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+        thumbShape: usesDesktopPopups
+            ? const DesktopFaderThumb(selected: true)
+            : const RoundSliderThumbShape(enabledThumbRadius: 7),
         overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
       ),
       child: Slider(
@@ -631,7 +747,13 @@ class _ParamRow extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  Text(label, style: ts(12, color: Palette.muted)),
+                  Text(
+                    label,
+                    style: (usesDesktopPopups ? dts : ts)(
+                      12,
+                      color: Palette.muted,
+                    ),
+                  ),
                   const SizedBox(width: 4),
                   Expanded(
                     child: Text(
@@ -639,7 +761,11 @@ class _ParamRow extends StatelessWidget {
                       textAlign: TextAlign.end,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: ts(13, weight: 500, color: color),
+                      style: (usesDesktopPopups ? dts : ts)(
+                        13,
+                        weight: 500,
+                        color: color,
+                      ),
                     ),
                   ),
                 ],
@@ -664,7 +790,11 @@ class _ParamRow extends StatelessWidget {
             width: 70,
             child: Text(
               label,
-              style: ts(14, weight: 500, color: Palette.muted),
+              style: (usesDesktopPopups ? dts : ts)(
+                14,
+                weight: 500,
+                color: Palette.muted,
+              ),
             ),
           ),
           btn(Icons.remove, onMinus),
@@ -672,7 +802,14 @@ class _ParamRow extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(value, style: ts(16, weight: 500, width: 105)),
+                Text(
+                  value,
+                  style: (usesDesktopPopups ? dts : ts)(
+                    16,
+                    weight: 500,
+                    width: 105,
+                  ),
+                ),
                 SizedBox(height: 20, child: slider),
               ],
             ),
@@ -703,7 +840,7 @@ class EqCurveControls extends StatelessWidget {
         Expanded(
           child: Text(
             tr('Bass/Treble in Kurve'),
-            style: ts(13, color: Palette.muted),
+            style: (usesDesktopPopups ? dts : ts)(13, color: Palette.muted),
           ),
         ),
         const SizedBox(width: 4),
@@ -711,7 +848,7 @@ class EqCurveControls extends StatelessWidget {
           label: tr('Bass/Treble in Kurve'),
           child: Transform.scale(
             scale: 0.8,
-            child: Switch(
+            child: designSwitch(
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
               value: includeBassTreble,
               onChanged: onChanged,
@@ -745,24 +882,26 @@ class EqDualControls extends StatelessWidget {
     height: 48,
     child: Row(
       children: [
-        Text(tr('Dual EQ'), style: ts(14, weight: 600)),
+        Text(
+          tr('Dual EQ'),
+          style: (usesDesktopPopups ? dts : ts)(14, weight: 600),
+        ),
         const SizedBox(width: 8),
-        Switch(value: dual, onChanged: onDualChanged),
+        designSwitch(value: dual, onChanged: onDualChanged),
         Expanded(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: dual
-                ? FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: SizedBox(
-                      width: 132,
-                      child: EqSideSwitch(
-                        right: right,
-                        onChanged: onSideChanged,
-                      ),
-                    ),
-                  )
-                : const SizedBox.shrink(),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: SizedBox(
+                width: 132,
+                child: EqSideSwitch(
+                  enabled: dual,
+                  right: right,
+                  onChanged: onSideChanged,
+                ),
+              ),
+            ),
           ),
         ),
         SizedBox(
@@ -774,7 +913,7 @@ class EqDualControls extends StatelessWidget {
               foregroundColor: Palette.muted,
               side: const BorderSide(color: Palette.line),
               padding: const EdgeInsets.symmetric(horizontal: 6),
-              textStyle: ts(13, weight: 600),
+              textStyle: (usesDesktopPopups ? dts : ts)(13, weight: 600),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(10),
@@ -789,8 +928,13 @@ class EqDualControls extends StatelessWidget {
 }
 
 class EqSideSwitch extends StatelessWidget {
-  const EqSideSwitch({super.key, required this.right, required this.onChanged});
-  final bool right;
+  const EqSideSwitch({
+    super.key,
+    required this.right,
+    required this.onChanged,
+    this.enabled = true,
+  });
+  final bool right, enabled;
   final ValueChanged<bool> onChanged;
 
   @override
@@ -804,21 +948,29 @@ class EqSideSwitch extends StatelessWidget {
       children: [
         for (final r in [false, true])
           Expanded(
-            child: GestureDetector(
-              onTap: () => onChanged(r),
-              child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                decoration: BoxDecoration(
-                  color: r == right ? Palette.surf2 : Colors.transparent,
-                  borderRadius: BorderRadius.circular(9),
-                ),
-                child: Text(
-                  r ? tr('Rechts') : tr('Links'),
-                  textAlign: TextAlign.center,
-                  style: ts(
-                    14,
-                    weight: r == right ? 600 : 500,
-                    color: r == right ? Palette.text : Palette.muted,
+            child: Semantics(
+              selected: enabled && r == right,
+              enabled: enabled,
+              child: GestureDetector(
+                onTap: enabled ? () => onChanged(r) : null,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  decoration: BoxDecoration(
+                    color: enabled && r == right
+                        ? Palette.surf2
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Text(
+                    r ? tr('Rechts') : tr('Links'),
+                    textAlign: TextAlign.center,
+                    style: (usesDesktopPopups ? dts : ts)(
+                      14,
+                      weight: enabled && r == right ? 600 : 500,
+                      color: enabled && r == right
+                          ? Palette.text
+                          : Palette.muted,
+                    ),
                   ),
                 ),
               ),
@@ -874,7 +1026,7 @@ class EqBandChips extends StatelessWidget {
                   const SizedBox(width: 6),
                   Text(
                     tr(eqBands[i].label),
-                    style: ts(
+                    style: (usesDesktopPopups ? dts : ts)(
                       14,
                       weight: i == selected ? 600 : 500,
                       color: i == selected ? Palette.text : Palette.muted,
@@ -916,13 +1068,19 @@ class EqPlot extends StatefulWidget {
     required this.enabled,
     required this.onSelect,
     this.includeBassTreble,
+    this.height,
+    this.bandCurves = false,
     this.fullscreen = false,
+    this.onFullscreen,
     this.glide = const Duration(milliseconds: 120),
   });
   final bool? includeBassTreble;
+  final double? height;
+  final bool bandCurves;
 
   /// Interne Vollbilddarstellung ohne weiteren Vollbildknopf.
   final bool fullscreen;
+  final VoidCallback? onFullscreen;
 
   /// Dauer, mit der die Kurve zu neuen Gerätewerten gleitet. Über den Host
   /// kommen EQ-Werte nur etwa alle 0,7 s, dann entsprechend länger.
@@ -969,7 +1127,7 @@ class _EqPlotState extends State<EqPlot>
     final gain = (raw / 2).toStringAsFixed(1);
     _resetDialog = true;
     try {
-      final confirmed = await showDialog<bool>(
+      final confirmed = await showDesktopDialog<bool>(
         context: context,
         builder: (dialog) => AlertDialog(
           title: Text(tr('Gain zurücksetzen?')),
@@ -1055,7 +1213,10 @@ class _EqPlotState extends State<EqPlot>
       final size = MediaQuery.sizeOf(context);
       final landscape = size.width > size.height;
       if (!landscape) _waitForPortrait = false;
-      final auto = AppSettings.instance.autoFullscreenEq && !isTablet(context);
+      final auto =
+          AppSettings.instance.autoFullscreenEq &&
+          !isTablet(context) &&
+          widget.onFullscreen == null;
       EqDisplayMode.allowRotation(this, _current && auto && !_waitForPortrait);
       if (_current &&
           auto &&
@@ -1070,6 +1231,10 @@ class _EqPlotState extends State<EqPlot>
 
   Future<void> _openFullscreen({bool automatic = false}) async {
     if (_fullscreenRoute != null) return;
+    if (widget.onFullscreen != null) {
+      widget.onFullscreen!();
+      return;
+    }
     final navigator = Navigator.of(context);
     final route = PageRouteBuilder<void>(
       settings: const RouteSettings(name: 'eq-fullscreen'),
@@ -1189,8 +1354,19 @@ class _EqPlotState extends State<EqPlot>
     );
   }
 
-  static Rect _plotRect(Size size) =>
-      Rect.fromLTRB(36, 16, size.width - 14, size.height - 26);
+  TextScaler get _axisScaler => widget.bandCurves
+      ? MediaQuery.textScalerOf(context)
+      : TextScaler.noScaling;
+
+  static Rect _plotRect(
+    Size size, [
+    TextScaler scaler = TextScaler.noScaling,
+  ]) => Rect.fromLTRB(
+    math.max(36, scaler.scale(11) * 2.4 + 7),
+    16,
+    size.width - 14,
+    size.height - math.max(26, scaler.scale(11) * 1.3 + 10),
+  );
 
   double _y(double db, Rect rect) =>
       rect.center.dy - db / _scale.range * rect.height / 2;
@@ -1201,7 +1377,7 @@ class _EqPlotState extends State<EqPlot>
   Offset _pointPos(int i, List<EqBandShape?> sh, Size s) {
     final b = sh[i]!;
     final total = totalResponseDb(sh.whereType<EqBandShape>(), b.freq);
-    final rect = _plotRect(s);
+    final rect = _plotRect(s, _axisScaler);
     return Offset(
       rect.left + freqToX(b.freq) * rect.width,
       _y(total.clamp(-_scale.range, _scale.range), rect),
@@ -1225,7 +1401,7 @@ class _EqPlotState extends State<EqPlot>
 
   void _dragTo(int i, Offset p, Size s) {
     final b = eqBands[i], a = _addr(i);
-    final rect = _plotRect(s);
+    final rect = _plotRect(s, _axisScaler);
     final f = snapFreq(b, xToFreq((p.dx - rect.left) / rect.width));
     widget.write(a, b.freqIdx, f);
     final shape = _shape(i);
@@ -1250,7 +1426,7 @@ class _EqPlotState extends State<EqPlot>
       builder: (context, box) {
         final height = widget.fullscreen
             ? box.maxHeight
-            : math.max(190.0, box.maxWidth / 2);
+            : widget.height ?? math.max(190.0, box.maxWidth / 2);
         final size = Size(box.maxWidth, height);
         final sh = _shapes();
         _scale = EqPlotScale.forShapes(sh.whereType<EqBandShape>());
@@ -1342,6 +1518,10 @@ class _EqPlotState extends State<EqPlot>
                           widget.enabled,
                           _drag != null,
                           _scale,
+                          bandCurves: widget.bandCurves,
+                          textScaler: widget.bandCurves
+                              ? MediaQuery.textScalerOf(context)
+                              : TextScaler.noScaling,
                         ),
                       ),
                     ),
@@ -1388,7 +1568,7 @@ class _EqPlotState extends State<EqPlot>
         '$head: ${fmtFreq(s.freq.round())}'
         '${s.hasGain ? '  ${fmtGain((s.gainDb * 2).round())}' : ''}'
         '  Q ${fmtQ((s.q * 10).round())}',
-        style: ts(13, weight: 600),
+        style: (widget.bandCurves ? dts : ts)(13, weight: 600),
       ),
     );
   }
@@ -1400,23 +1580,37 @@ class _EqPainter extends CustomPainter {
     this.selected,
     this.enabled,
     this.dragging,
-    this.scale,
-  );
+    this.scale, {
+    this.bandCurves = false,
+    this.textScaler = TextScaler.noScaling,
+  });
+  final TextScaler textScaler;
   final List<EqBandShape?> shapes;
   final int selected;
   final bool enabled;
   final bool dragging;
 
   final EqPlotScale scale;
+  final bool bandCurves;
   double get _range => scale.range;
+  TextStyle get _axisStyle {
+    return (bandCurves ? dts : ts)(11, weight: 500, color: Palette.muted);
+  }
 
   @override
   void paint(Canvas canvas, Size s) {
-    final rect = _EqPlotState._plotRect(s);
+    final rect = _EqPlotState._plotRect(s, textScaler);
     double y(double db) => rect.center.dy - db / _range * rect.height / 2;
     double x(double f) => rect.left + freqToX(f) * rect.width;
+    final frequencyLabels = bandCurves
+        ? EqPlotScale.desktopFrequencyLabels
+        : EqPlotScale.frequencyLabels;
+    final gains = bandCurves ? scale.desktopGains : scale.gains;
     final grid = Paint()..strokeWidth = 1;
-    for (final f in EqPlotScale.minorFrequencies) {
+    for (final f
+        in (bandCurves
+            ? EqPlotScale.desktopMinorFrequencies
+            : EqPlotScale.minorFrequencies)) {
       grid.color = Palette.line.withValues(alpha: 0.45);
       canvas.drawLine(
         Offset(x(f.toDouble()), rect.top),
@@ -1424,7 +1618,7 @@ class _EqPainter extends CustomPainter {
         grid,
       );
     }
-    for (final f in EqPlotScale.frequencyLabels.keys) {
+    for (final f in frequencyLabels.keys) {
       grid.color = Palette.line;
       canvas.drawLine(
         Offset(x(f.toDouble()), rect.top),
@@ -1432,7 +1626,7 @@ class _EqPainter extends CustomPainter {
         grid,
       );
     }
-    for (final gain in scale.gains) {
+    for (final gain in gains) {
       grid.color = gain == 0
           ? Palette.muted.withValues(alpha: 0.65)
           : Palette.line;
@@ -1442,26 +1636,50 @@ class _EqPainter extends CustomPainter {
         grid,
       );
     }
-    void label(String text, Offset offset, {bool alignRight = false}) {
+    void label(
+      String text,
+      Offset offset, {
+      bool alignRight = false,
+      bool frequency = false,
+    }) {
       final painter = TextPainter(
-        text: TextSpan(
-          text: text,
-          style: ts(11, weight: 500, color: Palette.muted),
-        ),
+        text: TextSpan(text: text, style: _axisStyle),
+        textScaler: textScaler,
         textDirection: TextDirection.ltr,
       )..layout();
       painter.paint(
         canvas,
         alignRight
             ? offset - Offset(painter.width, painter.height / 2)
+            : frequency && bandCurves
+            ? Offset(
+                (offset.dx - painter.width / 2).clamp(
+                  0.0,
+                  s.width - painter.width,
+                ),
+                offset.dy,
+              )
             : offset,
       );
     }
 
-    for (final entry in EqPlotScale.frequencyLabels.entries) {
-      label(entry.value, Offset(x(entry.key.toDouble()), rect.bottom + 7));
+    for (final entry in frequencyLabels.entries) {
+      label(
+        entry.value,
+        Offset(x(entry.key.toDouble()), rect.bottom + 7),
+        frequency: true,
+      );
     }
-    for (final gain in scale.gains) {
+    final axisLabel = TextPainter(
+      text: TextSpan(text: '−12', style: _axisStyle),
+      textScaler: textScaler,
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final gainLabels = bandCurves
+        ? scale.desktopGainLabels(rect.height, axisLabel.height)
+        : gains;
+    axisLabel.dispose();
+    for (final gain in gainLabels) {
       label(
         scale.gainLabel(gain),
         Offset(rect.left - 7, y(gain)),
@@ -1473,7 +1691,9 @@ class _EqPainter extends CustomPainter {
     canvas.clipRect(rect);
     final active = shapes.whereType<EqBandShape>().toList();
     const n = 160;
-    final fade = enabled ? 1.0 : 0.4;
+    final fade = enabled ? 1.0 : (bandCurves ? 0.75 : 0.4);
+    // EQ aus: alles grau statt farbig abgeschwächt.
+    Color bandColor(int i) => enabled ? Palette.bands[i] : Palette.muted;
 
     // Bandanteile als Farbfläche
     for (var i = 0; i < shapes.length; i++) {
@@ -1490,10 +1710,38 @@ class _EqPainter extends CustomPainter {
       canvas.drawPath(
         p,
         Paint()
-          ..color = Palette.bands[i].withValues(
-            alpha: (i == selected ? 0.35 : 0.16) * fade,
-          ),
+          ..color = bandColor(i)
+              .withValues(alpha: (i == selected ? 0.35 : 0.16) * fade),
       );
+    }
+
+    // Nur das gewählte Band bekommt eine eigene Linie; die übrigen Bänder
+    // bleiben als Fläche sichtbar. Sonst laufen viele Linien übereinander.
+    if (bandCurves) {
+      for (var i = 0; i < shapes.length; i++) {
+        final shape = shapes[i];
+        if (shape == null || i != selected) continue;
+        final curve = Path();
+        for (var k = 0; k <= n; k++) {
+          final f = xToFreq(k / n);
+          final pos = Offset(
+            x(f),
+            y(shape.responseDb(f).clamp(-_range, _range)),
+          );
+          if (k == 0) {
+            curve.moveTo(pos.dx, pos.dy);
+          } else {
+            curve.lineTo(pos.dx, pos.dy);
+          }
+        }
+        canvas.drawPath(
+          curve,
+          Paint()
+            ..color = bandColor(i).withValues(alpha: 0.85 * fade)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.4,
+        );
+      }
     }
 
     // Gesamtkurve
@@ -1506,7 +1754,13 @@ class _EqPainter extends CustomPainter {
     canvas.drawPath(
       total,
       Paint()
-        ..color = Palette.text.withValues(alpha: fade)
+        ..color =
+            (!enabled
+                    ? Palette.muted
+                    : bandCurves
+                    ? Palette.amber
+                    : Palette.text)
+                .withValues(alpha: fade)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2.5
         ..strokeJoin = StrokeJoin.round,
@@ -1520,7 +1774,7 @@ class _EqPainter extends CustomPainter {
         x(sh.freq),
         y(totalResponseDb(active, sh.freq).clamp(-_range, _range)),
       );
-      final col = Palette.bands[i].withValues(alpha: fade);
+      final col = bandColor(i).withValues(alpha: fade);
       if (i == selected) {
         canvas.drawCircle(
           pos,
@@ -1565,6 +1819,51 @@ class _EqPainter extends CustomPainter {
       c.drawLine(tip, tip - d * 5 - n * 4, pa);
     }
   }
+
+  @override
+  SemanticsBuilderCallback? get semanticsBuilder => !bandCurves
+      ? null
+      : (size) {
+          final rect = _EqPlotState._plotRect(size, textScaler);
+          return [
+            for (final entry in EqPlotScale.desktopFrequencyLabels.entries)
+              _frequencySemantics(entry.key, entry.value, rect, size),
+          ];
+        };
+
+  CustomPainterSemantics _frequencySemantics(
+    int frequency,
+    String label,
+    Rect rect,
+    Size size,
+  ) {
+    final text = TextPainter(
+      text: TextSpan(text: label, style: _axisStyle),
+      textScaler: textScaler,
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final x = rect.left + freqToX(frequency.toDouble()) * rect.width;
+    final bounds = Rect.fromLTWH(
+      (x - text.width / 2).clamp(0.0, size.width - text.width),
+      rect.bottom + 7,
+      text.width,
+      text.height,
+    );
+    text.dispose();
+    return CustomPainterSemantics(
+      key: ValueKey('desktop-eq-frequency-$frequency'),
+      rect: bounds,
+      properties: SemanticsProperties(
+        label: label,
+        textDirection: TextDirection.ltr,
+      ),
+    );
+  }
+
+  @override
+  bool shouldRebuildSemantics(covariant _EqPainter oldDelegate) =>
+      bandCurves != oldDelegate.bandCurves ||
+      textScaler != oldDelegate.textScaler;
 
   @override
   bool shouldRepaint(_EqPainter o) => true;
@@ -1661,7 +1960,7 @@ class EqTypeTiles extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.fade,
                     softWrap: false,
-                    style: ts(
+                    style: (usesDesktopPopups ? dts : ts)(
                       compact ? 12 : 13,
                       weight: k == value ? 600 : 500,
                       color: k == value ? Palette.text : Palette.muted,
@@ -1676,4 +1975,64 @@ class EqTypeTiles extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Desktop-Schalter „B/T mit Preset laden“ mit ⓘ; leer, solange das Gerät
+/// den Wert nicht gemeldet hat.
+class DesktopLoadBtToggle extends StatelessWidget {
+  const DesktopLoadBtToggle({
+    super.key,
+    required this.ctrl,
+    required this.leftAddr,
+  });
+  final Adi2Controller ctrl;
+  final int leftAddr;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: ctrl,
+    builder: (context, _) {
+      final raw = ctrl.value(leftAddr, EqIdx2.loadBtWithPreset);
+      if (raw == null) return const SizedBox.shrink();
+      return Row(
+        key: const ValueKey('desktop-load-bt'),
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: DesktopToggle(
+                key: const ValueKey('desktop-load-bt-toggle'),
+                label: tr('B/T mit Preset laden'),
+                value: raw == 1,
+                compact: true,
+                onChanged: ctrl.hostReconnecting
+                    ? null
+                    : (on) => ctrl.set(
+                        leftAddr,
+                        EqIdx2.loadBtWithPreset,
+                        on ? 1 : 0,
+                      ),
+              ),
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('desktop-load-bt-info'),
+            tooltip: tr('Info'),
+            constraints: const BoxConstraints.tightFor(width: 24, height: 24),
+            padding: EdgeInsets.zero,
+            style: IconButton.styleFrom(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () => showLoadBtInfo(context),
+            icon: const Icon(
+              Icons.info_outline,
+              size: 15,
+              color: Palette.muted,
+            ),
+          ),
+        ],
+      );
+    },
+  );
 }

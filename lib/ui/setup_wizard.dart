@@ -1,3 +1,6 @@
+import 'desktop/desktop_popup.dart';
+import 'desktop/desktop_widgets.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -144,7 +147,8 @@ class _SetupWizardState extends State<SetupWizard> {
         onPopInvokedWithResult: (didPop, result) {
           if (!didPop) _finish();
         },
-        child: Scaffold(
+        child: DesignPageFrame(
+          desktop: usesDesktopPopups,
           appBar: AppBar(
             automaticallyImplyLeading: false,
             title: Text(tr('Einrichtung')),
@@ -199,13 +203,8 @@ class _SetupWizardState extends State<SetupWizard> {
                         ),
                         if (widget.ctrl != null)
                           OutlinedButton(
-                            onPressed: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    HostConnectPage(ctrl: widget.ctrl!),
-                              ),
-                            ),
+                            onPressed: () =>
+                                showHostConnect(context, widget.ctrl!),
                             child: Text(tr('Über Host verbinden')),
                           ),
                       ],
@@ -242,7 +241,7 @@ class _SetupWizardState extends State<SetupWizard> {
                       ],
                     ],
                     if (_step == 2 && !isPlayStoreBuild) ...[
-                      SwitchListTile(
+                      designSwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         key: const ValueKey('setup-update-check'),
                         title: Text(tr('Automatisch nach Updates suchen')),
@@ -265,11 +264,9 @@ class _SetupWizardState extends State<SetupWizard> {
                         ),
                       ),
                       TextButton(
-                        onPressed: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => const PrivacyPage(),
-                          ),
+                        onPressed: () => showDesignPage<void>(
+                          context: context,
+                          builder: (_) => const PrivacyPage(),
                         ),
                         child: Text(tr('Datenschutzerklärung')),
                       ),

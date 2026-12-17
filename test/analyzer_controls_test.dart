@@ -43,6 +43,174 @@ void main() {
     await settings.load();
     AppLang.instance.language = AppLanguage.de;
   });
+  for (final language in AppLanguage.values) {
+    testWidgets(
+      'desktop source segments track device routing and capture channels ${language.name}',
+      (tester) async {
+        AppLang.instance.language = language;
+        final ctrl = _Device();
+        final analyzer = AnalyzerController()..captureChannels = 6;
+        try {
+          await ctrl.startOffline(Adi2Variant.pro);
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: buildTheme(),
+              home: Scaffold(
+                body: AnalyzerCaptureSource(
+                  controller: analyzer,
+                  ctrl: ctrl,
+                  desktop: true,
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.byType(DropdownButton<int>), findsNothing);
+          final caption = find.byKey(
+            const ValueKey('analyzer-capture-source-label'),
+          );
+          expect(tester.widget<Text>(caption).data, tr('Loopback'));
+          final buttons = find.byKey(const ValueKey('analyzer-capture-pair-0'));
+          expect(
+            tester.getTopLeft(caption).dx,
+            lessThan(tester.getTopLeft(buttons).dx),
+          );
+          for (final label in [
+            '1/2 · ${tr('Eingang')}',
+            '3/4 · AES',
+            '5/6 · SPDIF',
+          ]) {
+            expect(find.text(label), findsOneWidget);
+          }
+          ctrl.set(Adi2Addr.line, OutIdx.loopback, 5);
+          ctrl.set(Adi2Addr.ph34, OutIdx.loopback, 2);
+          await tester.pumpAndSettle();
+          expect(find.text('3/4 · Line Out post'), findsOneWidget);
+          expect(find.text('1/2 · Phones 3/4 post'), findsOneWidget);
+          expect(tester.widget<Text>(caption).data, tr('Loopback'));
+          expect(find.text('1/2 · ${tr('Eingang')}'), findsNothing);
+          expect(find.text('3/4 · AES'), findsNothing);
+          ctrl.writes.clear();
+          await tester.tap(
+            find.byKey(const ValueKey('analyzer-capture-pair-2')),
+          );
+          await tester.pumpAndSettle();
+          expect(analyzer.sourcePair, 2);
+          expect(tester.widget<Text>(caption).data, tr('Loopback'));
+          final active = tester.widget<TextButton>(
+            find.byKey(const ValueKey('analyzer-capture-pair-2')),
+          );
+          expect(active.style!.foregroundColor!.resolve({}), Palette.amber);
+          expect(
+            ctrl.writes,
+            isEmpty,
+          ); // Changing analysis never rewrites a route.
+          analyzer.captureChannels = 2;
+          analyzer.setSourcePair(0);
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('analyzer-capture-pair-0')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('analyzer-capture-pair-1')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('analyzer-capture-pair-2')),
+            findsNothing,
+          );
+          ctrl.set(
+            Adi2Addr.line,
+            OutIdx.loopback,
+            2,
+          ); // A collision leaves the numeric capture pair selectable.
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('analyzer-capture-source')),
+            findsOneWidget,
+          );
+          expect(find.text('1/2'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('analyzer-capture-pair-0')),
+              matching: find.byTooltip('USB 1/2'),
+            ),
+            findsOneWidget,
+          );
+          expect(tester.takeException(), isNull);
+        } finally {
+          await tester.pumpWidget(const SizedBox());
+          analyzer.dispose();
+          ctrl.dispose();
+        }
+      },
+    );
+  }
+
+  testWidgets('App capture selector is labelled Loopback in both languages', (
+    tester,
+  ) async {
+    final ctrl = _Device();
+    final analyzer = AnalyzerController()..captureChannels = 6;
+    await ctrl.startOffline(Adi2Variant.pro);
+    for (final language in AppLanguage.values) {
+      AppLang.instance.language = language;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(),
+          home: Scaffold(
+            body: AnalyzerCaptureSource(controller: analyzer, ctrl: ctrl),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<InputDecorator>(find.byType(InputDecorator))
+            .decoration
+            .labelText,
+        tr('Loopback'),
+      );
+      expect(find.byType(DropdownButton<int>), findsOneWidget);
+    }
+    expect(ctrl.writes, isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    analyzer.dispose();
+    ctrl.dispose();
+  });
+
+  test('frequency scale labels include 16 Hz for line and all bar grids', () {
+    for (final bars in [false, true]) {
+      for (final r in AnalyzerBandResolution.values) {
+        final scale = AnalyzerSpectrumScale(
+          size: const Size(1200, 300),
+          compact: false,
+          range: 80,
+          bars: bars,
+          resolution: r,
+        );
+        expect(scale.frequencyLabels.keys.first, bars ? 0.0 : 16.0);
+        expect(scale.frequencyLabels.keys, contains(20.0));
+        expect(AnalyzerSpectrumScale.frequencyText(0), 'DC');
+        if (bars) {
+          final dc = analyzerBarBounds(scale.area, r, 0);
+          final firstTone = analyzerBarBounds(scale.area, r, 1);
+          expect(scale.frequencyX(0), closeTo(dc.center.dx, .5));
+          expect(
+            scale.frequencyX(r.centre(1)),
+            closeTo(firstTone.center.dx, .01),
+          );
+          expect(
+            scale.frequencyLabels[0]!.right + 4,
+            lessThanOrEqualTo(scale.frequencyLabels.values.elementAt(1).left),
+          );
+        }
+        if (!bars) expect(scale.frequencyX(16), scale.area.left);
+      }
+    }
+  });
   test(
     'all six colors persist; device-follow uses live and offline values',
     () async {
@@ -63,31 +231,37 @@ void main() {
       ctrl.dispose();
     },
   );
-  test('range and finer band choices persist', () async {
-    for (final range in [60, 80, 100]) {
-      await settings.setAnalyzerRange(range);
-      await settings.load();
-      expect(settings.analyzerRange, range);
-    }
-    for (final bands in [6, 12]) {
-      SharedPreferences.setMockInitialValues({
-        'analyzer_bands_per_octave': bands,
-      });
-      await settings.load();
-      expect(settings.analyzerBandResolution.bandsPerOctave, bands);
-      expect(settings.analyzerRange, 60);
-      expect(settings.analyzerColor, -1);
-      expect(
-        (await SharedPreferences.getInstance()).getInt(
-          'analyzer_bands_per_octave',
-        ),
-        bands,
-      );
-    }
-    expect(AnalyzerBandResolution.third.count, 30);
-    expect(AnalyzerBandResolution.third.centre(0), closeTo(25, 0.2));
-    expect(AnalyzerBandResolution.third.centre(29), closeTo(20000, 50));
-  });
+  test(
+    'range persists; 1/6 stays, other band counts migrate to thirds',
+    () async {
+      for (final range in [60, 80, 100]) {
+        await settings.setAnalyzerRange(range);
+        await settings.load();
+        expect(settings.analyzerRange, range);
+      }
+      for (final bands in [0, 1, 3, 6, 12, 99]) {
+        SharedPreferences.setMockInitialValues({
+          'analyzer_bands_per_octave': bands,
+        });
+        await settings.load();
+        final expected = bands == 6
+            ? AnalyzerBandResolution.sixth
+            : AnalyzerBandResolution.third;
+        expect(settings.analyzerBandResolution, expected);
+        expect(settings.analyzerRange, 80);
+        expect(settings.analyzerColor, -1);
+        expect(
+          (await SharedPreferences.getInstance()).getInt(
+            'analyzer_bands_per_octave',
+          ),
+          expected.bandsPerOctave,
+        );
+      }
+      expect(AnalyzerBandResolution.third.count, 33);
+      expect(AnalyzerBandResolution.third.centre(1), closeTo(16, 0.2));
+      expect(AnalyzerBandResolution.third.centre(32), closeTo(20000, 50));
+    },
+  );
   for (final variant in Adi2Variant.values) {
     test(
       'loopback writes USB 1/2 only and preserves other pairs: $variant',
@@ -153,6 +327,8 @@ void main() {
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
       expect(find.text(tr('Werkzeug')), findsOneWidget);
+      expect(find.text(tr('wie am Gerät')), findsNothing);
+      expect(controller.ballistics, AnalyzerBallistics.medium);
       final tool = find.byKey(const ValueKey('analyzer-tool'));
       final mode = find.byKey(const ValueKey('analyzer-spectrum-mode'));
       final bands = find.byKey(const ValueKey('analyzer-band-resolution'));
@@ -165,7 +341,9 @@ void main() {
         findsOneWidget,
       );
       expect(tester.getRect(tool).bottom, lessThan(tester.getRect(mode).top));
-      expect(tester.getRect(mode).bottom, lessThan(tester.getRect(bands).top));
+      expect(bands, findsNothing);
+      expect(find.text(tr('1/6 Oktave')), findsOneWidget);
+      expect(find.text(tr('1/12 Oktave')), findsNothing);
       for (final bars in [true, false]) {
         final label = find.text(tr(bars ? 'Balken' : 'Linien'));
         expect(
@@ -213,7 +391,6 @@ void main() {
         'analyzer-color',
         'analyzer-range',
         'analyzer-ballistics',
-        'analyzer-band-resolution',
         'analyzer-loopback-output',
         'analyzer-loopback-tap',
         'analyzer-peak-hold-seconds',
@@ -230,6 +407,25 @@ void main() {
         find.byKey(const ValueKey('analyzer-loopback-tap')),
       );
       expect(dropdown.onSelected, isNotNull);
+      // The global reset lives in the analyzer settings, not the desktop header.
+      final clips = analyzer.clips;
+      clips.sample('analog-input', [true, false], revision: 1);
+      clips.sample(('output', Adi2Addr.line), [true, true], revision: 1);
+      clips.sample(('output', Adi2Addr.ph34), [false, true], revision: 1);
+      await tester.pump();
+      expect(clips.held('analog-input', 0), isTrue);
+      expect(clips.held(('output', Adi2Addr.line), 0), isTrue);
+      expect(clips.held(('output', Adi2Addr.line), 1), isTrue);
+      expect(clips.held(('output', Adi2Addr.ph34), 1), isTrue);
+      final reset = find.byKey(const ValueKey('analyzer-clip-reset-all'));
+      await tester.ensureVisible(reset);
+      await tester.tap(reset);
+      await tester.pump();
+      expect(clips.held('analog-input', 0), isFalse);
+      expect(clips.held(('output', Adi2Addr.line), 0), isFalse);
+      expect(clips.held(('output', Adi2Addr.line), 1), isFalse);
+      expect(clips.held(('output', Adi2Addr.ph34), 1), isFalse);
+      expect(ctrl.writes, isEmpty);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
       analyzer.dispose();
@@ -266,12 +462,17 @@ void main() {
       for (final envelope in envelopes) {
         envelope.update([-5], .1);
       }
+      Finder holdChoice(String label) => find.descendant(
+        of: find.byKey(const ValueKey('analyzer-peak-hold-seconds')),
+        matching: find.text(label),
+      );
+      final fiveSeconds = holdChoice('5 s');
       await Scrollable.ensureVisible(
-        tester.element(find.text('5 s')),
+        tester.element(fiveSeconds),
         alignment: .5,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('5 s'));
+      await tester.tap(fiveSeconds);
       await tester.pumpAndSettle();
       expect(
         (await SharedPreferences.getInstance()).getInt(
@@ -287,11 +488,11 @@ void main() {
         expect(envelope.held.single, closeTo(-17, .0001));
       }
       await Scrollable.ensureVisible(
-        tester.element(find.text('∞')),
+        tester.element(holdChoice('∞')),
         alignment: .5,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('∞'));
+      await tester.tap(holdChoice('∞'));
       await tester.pumpAndSettle();
       for (final envelope in envelopes) {
         expect(envelope.holdSeconds, double.infinity);
@@ -308,11 +509,11 @@ void main() {
       expect(infinite.spectrum.holdSeconds, double.infinity);
       infinite.dispose();
       await Scrollable.ensureVisible(
-        tester.element(find.text('2 s')),
+        tester.element(holdChoice('2 s')),
         alignment: .5,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('2 s'));
+      await tester.tap(holdChoice('2 s'));
       await tester.pumpAndSettle();
       for (final envelope in envelopes) {
         expect(envelope.holdSeconds, 2);
@@ -414,8 +615,13 @@ void main() {
   testWidgets(
     'display follows device color live, clips levels to selected range, keeps source below plot',
     (tester) async {
+      AppSettings.instance.analyzerRange = 60;
+      addTearDown(() => AppSettings.instance.analyzerRange = 80);
       final ctrl = _Device();
       await ctrl.startOffline(Adi2Variant.pro);
+      // Analog meters require live status as well as confirmed free loopbacks.
+      ctrl.state = ConnState.connected;
+      ctrl.status = Adi2Status(List.filled(13, 0)..[9] = 2);
       final analyzer = AnalyzerController()..status = AnalyzerStatus.running;
       analyzer.frame = const AnalyzerFrame(
         sampleRate: 48000,
@@ -458,7 +664,7 @@ void main() {
         (peak.left - rms.left) / (tester.getSize(bar).width - 2),
         closeTo(0.3, 0.001),
       );
-      final info = find.text('USB 1/2 · Analogeingang · 48.0 kHz');
+      final info = find.text('Loopback: USB 1/2 · Analogeingang · 48.0 kHz');
       expect(info, findsOneWidget);
       expect(
         tester.getRect(info).top,
@@ -631,7 +837,7 @@ void main() {
     );
   });
   testWidgets(
-    'automatic routing survives compact, fullscreen, hidden controls and settings',
+    'output changes never route in compact, fullscreen, hidden controls or settings',
     (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(360, 800);
@@ -665,42 +871,38 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Nur Spektrum'));
       await tester.pumpAndSettle();
-      ctrl.writes.clear();
+      // Round 19: output selection must never write loopback, in any view.
+      // Keep the complete write history so view transitions are checked too.
+      expect(ctrl.writes, isEmpty);
       ctrl.status = Adi2Status([1]);
       ctrl.selectedOutput = Adi2Addr.ph34;
       ctrl.notifyListeners();
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
-      expect(ctrl.writes, [(Adi2Addr.ph34, OutIdx.loopback, 3)]);
+      expect(ctrl.writes, isEmpty);
       await tester.tap(find.byTooltip('Bedienleiste anzeigen'));
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Icons.settings_outlined).last);
       await tester.pumpAndSettle();
-      ctrl.writes.clear();
+      expect(ctrl.writes, isEmpty);
       ctrl.status = Adi2Status([2]);
       ctrl.selectedOutput = Adi2Addr.line;
       ctrl.notifyListeners();
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
-      expect(ctrl.writes, [
-        (Adi2Addr.ph34, OutIdx.loopback, 0),
-        (Adi2Addr.line, OutIdx.loopback, 3),
-      ]);
+      expect(ctrl.writes, isEmpty);
       expect(find.byType(AlertDialog), findsNothing);
       Navigator.of(tester.element(find.byType(AnalyzerColorSetting))).pop();
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Icons.fullscreen_exit));
       await tester.pumpAndSettle();
-      ctrl.writes.clear();
+      expect(ctrl.writes, isEmpty);
       ctrl.status = Adi2Status([0]);
       ctrl.selectedOutput = Adi2Addr.ph34;
       ctrl.notifyListeners();
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
-      expect(ctrl.writes, [
-        (Adi2Addr.line, OutIdx.loopback, 0),
-        (Adi2Addr.ph34, OutIdx.loopback, 3),
-      ]);
+      expect(ctrl.writes, isEmpty);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
@@ -715,7 +917,7 @@ void main() {
 
   for (final fullscreen in [false, true]) {
     testWidgets(
-      'routing pauses behind pages and in background, fullscreen=$fullscreen',
+      'output changes never route across navigation or app lifecycle, fullscreen=$fullscreen',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(360, 800);
@@ -754,7 +956,8 @@ void main() {
           await tester.tap(find.byIcon(Icons.fullscreen));
           await tester.pumpAndSettle();
         }
-        // A status change just before navigation must also be cancelled.
+        // Round 19: even visible output changes must leave loopback alone.
+        expect(ctrl.writes, isEmpty);
         ctrl.status = Adi2Status([1]);
         ctrl.selectedOutput = Adi2Addr.ph34;
         ctrl.notifyListeners();
@@ -788,8 +991,7 @@ void main() {
         ctrl.selectedOutput = Adi2Addr.ph34;
         ctrl.notifyListeners();
         await tester.pump(const Duration(seconds: 1));
-        expect(ctrl.writes, [(Adi2Addr.ph34, OutIdx.loopback, 2)]);
-        ctrl.writes.clear();
+        expect(ctrl.writes, isEmpty);
         ctrl.status = Adi2Status([1]);
         ctrl.selectedOutput = Adi2Addr.line;
         ctrl.notifyListeners();

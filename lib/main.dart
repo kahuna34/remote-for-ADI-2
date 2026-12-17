@@ -6,9 +6,11 @@ import 'app_settings.dart';
 import 'desktop/desktop_windows.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 import 'update/app_updates.dart';
 import 'host/host_client.dart';
+import 'host/browser_pairing.dart';
 import 'device/adi2_controller.dart';
 import 'l10n/l10n.dart';
 import 'media/now_playing.dart';
@@ -22,6 +24,7 @@ import 'ui/responsive_layout.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  captureBrowserPairing();
   final view = WidgetsBinding.instance.platformDispatcher.views.first;
   EqDisplayMode.setTablet(
     view.physicalSize.shortestSide / view.devicePixelRatio >= tabletBreakpoint,
@@ -34,9 +37,11 @@ class Adi2RemoteApp extends StatefulWidget {
   const Adi2RemoteApp({
     super.key,
     this.localHost,
+    this.controller,
     this.desktopWindows,
     this.desktopSelection,
   });
+  final Adi2Controller? controller;
   final HostCredentials? localHost;
   final DesktopHostSelection? desktopSelection;
   final DesktopWindows? desktopWindows;
@@ -46,10 +51,12 @@ class Adi2RemoteApp extends StatefulWidget {
 }
 
 class _Adi2RemoteAppState extends State<Adi2RemoteApp> {
-  late final Adi2Controller _ctrl = Adi2Controller(
-    localHost: widget.localHost,
-    desktopSelection: widget.desktopSelection,
-  );
+  late final Adi2Controller _ctrl =
+      widget.controller ??
+      Adi2Controller(
+        localHost: widget.localHost,
+        desktopSelection: widget.desktopSelection,
+      );
   late final NowPlaying _np = NowPlaying(hostOnly: widget.localHost != null);
   late final AppLifecycleListener _life;
   bool _animationDone = false;
@@ -88,7 +95,7 @@ class _Adi2RemoteAppState extends State<Adi2RemoteApp> {
     AppUpdates.instance.checker?.stop();
     _life.dispose();
     _np.dispose();
-    _ctrl.dispose();
+    if (widget.controller == null) _ctrl.dispose();
     super.dispose();
   }
 
@@ -98,10 +105,13 @@ class _Adi2RemoteAppState extends State<Adi2RemoteApp> {
       listenable: AppLang.instance,
       builder: (context, _) => MaterialApp(
         title: 'Remote for ADI-2',
+        initialRoute: kIsWeb ? '/' : null,
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
-        builder: (context, child) =>
-            DesktopCompactScale(child: TabletOrientation(child: child!)),
+        builder: (context, child) => DesktopCompactScale(
+          preferDesktop: widget.localHost != null,
+          child: TabletOrientation(child: child!),
+        ),
         home: SafetyGate(
           onReady: () {
             _servicesStarted = true;
@@ -113,7 +123,7 @@ class _Adi2RemoteAppState extends State<Adi2RemoteApp> {
               if (mounted) setState(() => _animationDone = true);
             },
             child: _animationDone
-                ? widget.localHost != null
+                ? widget.localHost != null || kIsWeb
                       ? HomePage(ctrl: _ctrl, np: _np)
                       : SetupGate(
                           ctrl: _ctrl,

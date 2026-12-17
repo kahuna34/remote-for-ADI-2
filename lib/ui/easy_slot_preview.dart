@@ -1,3 +1,5 @@
+import 'desktop/desktop_popup.dart';
+
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -14,7 +16,7 @@ Future<bool> confirmEasyAction(
   String title, {
   String? message,
 }) async =>
-    await showDialog<bool>(
+    await showDesktopDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(title),
@@ -43,6 +45,7 @@ class EasySlotPreview extends StatelessWidget {
     this.output,
     this.name,
     this.active = false,
+    this.showPreview = true,
     required this.onTap,
   });
   final int index;
@@ -51,6 +54,9 @@ class EasySlotPreview extends StatelessWidget {
   final int? output;
   final String? name;
   final bool active;
+
+  /// Host: ohne Miniatur, nur Slot, Name bzw. „leer“ und Aktiv-Markierung.
+  final bool showPreview;
   final VoidCallback onTap;
 
   @override
@@ -97,7 +103,23 @@ class EasySlotPreview extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 4),
-              if (layout != null)
+              if (!showPreview)
+                SizedBox(
+                  height: 22,
+                  child: Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        layout == null ? tr('leer') : (name ?? tr('belegt')),
+                        style: buttonStatusStyle(
+                          context,
+                          active: active && layout != null,
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              else if (layout != null)
                 EasyLayoutPreview(layout: layout!, ctrl: ctrl, output: output)
               else
                 CustomPaint(
@@ -113,7 +135,7 @@ class EasySlotPreview extends StatelessWidget {
                     ),
                   ),
                 ),
-              if (name != null)
+              if (showPreview && name != null)
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text(name!, style: buttonStatusStyle(context)),

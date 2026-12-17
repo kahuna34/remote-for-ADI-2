@@ -5,6 +5,8 @@ import 'package:adi2_remote/app_settings.dart';
 
 import 'package:adi2_remote/device/adi2_controller.dart';
 import 'package:adi2_remote/device/backup.dart';
+import 'package:adi2_remote/device/setup_file.dart';
+import 'package:adi2_remote/ui/setup_files_section.dart';
 import 'package:adi2_remote/device/offline_preparation.dart';
 import 'package:adi2_remote/eq/eq_editor_buffer.dart';
 import 'package:adi2_remote/eq/eq_library.dart';
@@ -24,6 +26,7 @@ import 'package:flutter/services.dart';
 import 'package:adi2_remote/eq/eq_library_feature.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:adi2_remote/ui/export_file.dart';
 
 Finder getCurveSwitch() => find.descendant(
   of: find
@@ -89,6 +92,24 @@ class _Controller extends Adi2Controller {
   Completer<PreparedTransferResult>? pendingTransfer;
   int resets = 0;
   int backups = 0;
+
+  Adi2Backup? restoredSetup;
+  @override
+  Future<Adi2SetupFile?> createSetupFile(String name) async => Adi2SetupFile(
+    name: name,
+    variant: variant.name,
+    created: DateTime(2026, 12, 10),
+    values: {Adi2Addr.line << 8 | OutIdx.volume: -405},
+  );
+  @override
+  Future<int> restoreBackup(
+    Adi2Backup backup, {
+    bool withPresets = false,
+  }) async {
+    expect(withPresets, isFalse);
+    restoredSetup = backup;
+    return 1;
+  }
 
   @override
   Future<void> loadSetup(int n) async {
@@ -224,6 +245,7 @@ void main() {
     picker = _Picker();
     FilePickerPlatform.instance = picker;
     shares = [];
+    debugExportViaShare = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('dev.fluttercommunity.plus/share'),
@@ -280,7 +302,183 @@ void main() {
 
   Future<void> fileMenu(WidgetTester tester, String entry) async {
     await tap(tester, find.byTooltip('Datei'));
-    await tap(tester, find.text(entry));
+    await tap(tester, find.widgetWithText(PopupMenuItem<String>, entry));
+  }
+
+  Future<void> setupFilesIo(WidgetTester tester) async {
+    final progress = find.descendant(
+      of: find.byType(SetupFilesSection),
+      matching: find.byType(LinearProgressIndicator),
+    );
+    for (var n = 0; n < 100; n++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(Duration(milliseconds: n == 0 ? 60 : 20)),
+      );
+      // _run stays busy while a confirmation/name dialog is open. Settling
+      // its indeterminate progress animation would never complete.
+      await tester.pump(const Duration(milliseconds: 300));
+      // A popped dialog remains mounted during its exit animation. Wait for
+      // the file operation in that case; only an active dialog needs input.
+      if (find
+          .byType(AlertDialog)
+          .evaluate()
+          .any((element) => ModalRoute.of(element)?.isCurrent ?? false)) {
+        return;
+      }
+      if (progress.evaluate().isEmpty) {
+        await tester.pumpAndSettle();
+        return;
+      }
+    }
+    expect(progress, findsNothing, reason: 'Setup file operation must finish');
+  }
+
+  Future<void> tapSetupFile(WidgetTester tester, Finder finder) async {
+    expect(finder, findsOneWidget);
+    await tester.ensureVisible(finder);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(finder);
+    await setupFilesIo(tester);
+  }
+
+  for (final desktop in [false, true]) {
+    testWidgets(
+      'Round 26 setup files ($desktop): save, export, import, load and confirmed slot/delete',
+      (tester) async {
+        controller.state = ConnState.connected;
+        await tester.binding.setSurfaceSize(const Size(1000, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(),
+            home: Scaffold(
+              body: SetupFilesSection(
+                ctrl: controller,
+                suggestedName: 'Evening',
+                desktop: desktop,
+              ),
+            ),
+          ),
+        );
+        await setupFilesIo(tester);
+        await tapSetupFile(
+          tester,
+          find.byKey(const ValueKey('setup-file-create')),
+        );
+        expect(
+          tester
+              .widget<TextFormField>(
+                find.byKey(const ValueKey('setup-file-name')),
+              )
+              .initialValue,
+          'Evening',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('setup-file-name')),
+          'My state',
+        );
+        await tapSetupFile(
+          tester,
+          find.widgetWithText(FilledButton, 'Speichern'),
+        );
+        expect(find.text('My state'), findsOneWidget);
+        var items = (await tester.runAsync(() => SetupFileStore.list('pro')))!;
+        expect(items.single.$2.name, 'My state');
+        expect(controller.savedSetups, isEmpty);
+
+        Future<void> menu(String entry) async {
+          await tapSetupFile(
+            tester,
+            find.byType(PopupMenuButton<String>).first,
+          );
+          await tapSetupFile(
+            tester,
+            find.widgetWithText(PopupMenuItem<String>, entry),
+          );
+        }
+
+        await menu('Exportieren');
+        expect(shares.single.method, 'share');
+        final args = shares.single.arguments as Map;
+        final exported = await tester.runAsync(
+          () => File((args['paths'] as List).single as String).readAsString(),
+        );
+        expect(Adi2SetupFile.decode(exported!).values, items.single.$2.values);
+
+        final wrong = Adi2SetupFile(
+          name: 'Wrong model',
+          variant: 'dac',
+          created: DateTime(2026),
+          values: {},
+        );
+        final imported = File('${directory.path}/import.json');
+        await tester.runAsync(() => imported.writeAsString(wrong.encode()));
+        picker.files = [_PickedFile(imported.path)];
+        await tapSetupFile(
+          tester,
+          find.byKey(const ValueKey('setup-file-import')),
+        );
+        expect(
+          find.text('Die Setup-Datei gehört zu einer anderen Gerätevariante.'),
+          findsOneWidget,
+        );
+        expect(
+          (await tester.runAsync(() => SetupFileStore.list('pro')))!,
+          hasLength(1),
+        );
+        expect(controller.restoredSetup, isNull);
+        await tester.runAsync(
+          () => imported.writeAsString(items.single.$2.encode()),
+        );
+        await tapSetupFile(
+          tester,
+          find.byKey(const ValueKey('setup-file-import')),
+        );
+        expect(
+          (await tester.runAsync(() => SetupFileStore.list('pro')))!,
+          hasLength(2),
+        );
+
+        await menu('Ins Gerät laden');
+        expect(controller.restoredSetup, isNull);
+        await tapSetupFile(
+          tester,
+          find.widgetWithText(FilledButton, 'Ins Gerät laden'),
+        );
+        expect(controller.restoredSetup!.presets, isEmpty);
+        expect(controller.restoredSetup!.setupNames, isEmpty);
+        expect(controller.savedSetups, isEmpty);
+        // The success snackbar temporarily covers the desktop slot action.
+        // Let it expire before interacting with the button underneath it.
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+        await tapSetupFile(
+          tester,
+          find.byKey(const ValueKey('setup-file-store-slot')),
+        );
+        expect(controller.savedSetups, isEmpty);
+        await tapSetupFile(
+          tester,
+          find.widgetWithText(FilledButton, 'Speichern'),
+        );
+        expect(controller.savedSetups, [1]);
+
+        await menu('Löschen');
+        await tapSetupFile(tester, find.text('Abbrechen'));
+        expect(
+          (await tester.runAsync(() => SetupFileStore.list('pro')))!,
+          hasLength(2),
+        );
+        await menu('Löschen');
+        await tapSetupFile(
+          tester,
+          find.widgetWithText(FilledButton, 'Löschen'),
+        );
+        items = (await tester.runAsync(() => SetupFileStore.list('pro')))!;
+        expect(items, hasLength(1));
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
 
   testWidgets('Bibliothek nur bei aktivierter Einstellung im Setups-Editor', (
@@ -567,6 +765,33 @@ void main() {
       )
       .at(n);
 
+  void expectLinkedEqControls(WidgetTester tester) {
+    final sides = find.byType(EqSideSwitch);
+    final sideSwitch = tester.widget<EqSideSwitch>(sides);
+    expect(sideSwitch.enabled, isFalse);
+    expect(sideSwitch.right, isFalse);
+    for (final side in ['Links', 'Rechts']) {
+      final label = find.descendant(of: sides, matching: find.text(side));
+      expect(tester.widget<Text>(label).style!.color, Palette.muted);
+      final button = find
+          .ancestor(of: label, matching: find.byType(GestureDetector))
+          .first;
+      expect(tester.widget<GestureDetector>(button).onTap, isNull);
+      final container = find
+          .ancestor(of: label, matching: find.byType(Container))
+          .first;
+      expect(
+        (tester.widget<Container>(container).decoration! as BoxDecoration)
+            .color,
+        Colors.transparent,
+      );
+    }
+    expect(
+      tester.widget<EqBandControls>(find.byType(EqBandControls)).address,
+      Adi2Addr.presetEqL,
+    );
+  }
+
   void expectBuffer(EqEditorBuffer buffer, int target) {
     expect(controller.eqWrites, [
       for (final e in buffer.left.entries) (target + 1, e.key, e.value),
@@ -666,7 +891,7 @@ void main() {
     }
     await tap(tester, getDualSwitch());
     expect(controller.writes.last, (Adi2Addr.line, OutIdx.dualEq, 0));
-    expect(find.text('Rechts'), findsNothing);
+    expectLinkedEqControls(tester);
     await tap(tester, find.byKey(const ValueKey('eq-listen')));
     controller.eqWrites.clear();
     controller.writes.clear();
@@ -749,7 +974,7 @@ void main() {
     await tap(tester, find.widgetWithText(FilledButton, 'Clear'));
     expectBuffer(EqEditorBuffer(), Adi2Addr.line);
     expect(controller.writes, [(Adi2Addr.line, OutIdx.dualEq, 0)]);
-    expect(find.text('Rechts'), findsNothing);
+    expectLinkedEqControls(tester);
     expect(find.text('Device 20'), findsNothing);
   });
 
@@ -1419,7 +1644,10 @@ void main() {
         );
         await tester.tap(getDualSwitch());
         await tester.pumpAndSettle();
-        expect(find.byType(EqSideSwitch), findsNothing);
+        expect(
+          tester.widget<EqSideSwitch>(find.byType(EqSideSwitch)).enabled,
+          isFalse,
+        );
         expect(tester.getTopLeft(clear), clearPosition);
         expect(tester.getTopLeft(find.byType(EqPlot)), plotPosition);
         final curve = getCurveSwitch();

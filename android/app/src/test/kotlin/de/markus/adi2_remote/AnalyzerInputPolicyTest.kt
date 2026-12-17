@@ -4,6 +4,12 @@ import kotlin.math.*
 
 /** JVM regression tests: never deliver another device's PCM, preserve PCM units. */
 fun main() {
+    for (name in listOf("HDSPe MADI FX", "HDSPe FX MADI2 MIDI", "MADI 2", "UFX III", "Fireface UFX III MIDI")) {
+        check(!AnalyzerInputPolicy.isAdi2(true, name)) { name }
+    }
+    for (name in listOf("ADI-2/4 Pro EX", "2- ADI-2/4 Pro SE", "ADI-2 Pro", "ADI-2 DAC", "MIDIIN2 (ADI-2 Pro)", "ADI2 Pro", "ADI 2 DAC")) {
+        check(AnalyzerInputPolicy.isAdi2(true, name)) { name }
+    }
     check(AnalyzerInputPolicy.accepts(17, 17, true, "RME ADI-2 DAC"))
     check(!AnalyzerInputPolicy.accepts(17, null, true, "RME ADI-2 DAC"))
     check(!AnalyzerInputPolicy.accepts(17, 22, true, "RME ADI-2 DAC"))

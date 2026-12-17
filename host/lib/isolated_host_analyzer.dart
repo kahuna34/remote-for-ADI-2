@@ -125,6 +125,9 @@ class IsolatedHostAnalyzer extends HostAnalyzer {
     bool bars = false,
     bool levelsOnly = false,
     int? fps,
+    double minFrequency = 16,
+    bool dcBand = true,
+    int sourcePair = 0,
   }) async {
     if (_closed) return;
     // A fresh token also discards frames still in transit from the old request.
@@ -141,6 +144,9 @@ class IsolatedHostAnalyzer extends HostAnalyzer {
         levelsOnly,
         fps,
         old?.$1,
+        minFrequency,
+        dcBand,
+        sourcePair,
       ]);
     } catch (error) {
       if (_clients[client]?.$1 == id) {
@@ -207,6 +213,9 @@ void _worker(List<Object> arguments) {
               bars: m[5] as bool,
               levelsOnly: m[6] as bool,
               fps: m[7] as int?,
+              minFrequency: (m[9] as num).toDouble(),
+              dcBand: m[10] as bool,
+              sourcePair: m[11] as int,
             );
             if (m[8] != null) await analyzer.stop(m[8] as int);
           case 'stop':

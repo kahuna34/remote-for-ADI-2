@@ -21,6 +21,7 @@
 /* End PBXAggregateTarget section */
 
 /* Begin PBXBuildFile section */
+        A16300000000000000000001 /* HostWindowPresence.swift in Sources */ = {isa = PBXBuildFile; fileRef = A16300000000000000000002 /* HostWindowPresence.swift */; };
         A12000000000000000000001 /* AnalyzerCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A12000000000000000000002 /* AnalyzerCapture.swift */; };
         A13000000000000000000001 /* HostPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13000000000000000000002 /* HostPlayer.swift */; };
         A12000000000000000000003 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = A12000000000000000000004 /* InfoPlist.strings */; };
@@ -64,6 +65,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+        A16300000000000000000002 /* HostWindowPresence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostWindowPresence.swift; sourceTree = "<group>"; };
         A12000000000000000000002 /* AnalyzerCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnalyzerCapture.swift; sourceTree = "<group>"; };
         A13000000000000000000002 /* HostPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostPlayer.swift; sourceTree = "<group>"; };
         A12000000000000000000005 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
@@ -174,6 +176,7 @@
 			isa = PBXGroup;
 			children = (
 				33CC10F02044A3C60003C045 /* AppDelegate.swift */,
+				A16300000000000000000002 /* HostWindowPresence.swift */,
                 A12000000000000000000002 /* AnalyzerCapture.swift */,
                 A13000000000000000000002 /* HostPlayer.swift */,
                 A12000000000000000000004 /* InfoPlist.strings */,
@@ -370,6 +373,7 @@
                 A13000000000000000000001 /* HostPlayer.swift in Sources */,
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
+				A16300000000000000000001 /* HostWindowPresence.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

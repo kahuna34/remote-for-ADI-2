@@ -300,7 +300,7 @@ void main() {
                 bars: bars,
                 resolution: controller.bandResolution,
               );
-              expect(scale.frequencyLabels.keys.first, 20);
+              expect(scale.frequencyLabels.keys.first, bars ? 0 : 16);
               expect(scale.frequencyLabels.keys.last, 20000);
               for (final hz in scale.frequencyLabels.keys) {
                 expect(
@@ -314,7 +314,12 @@ void main() {
               }
               if (scale.area.width > 480) {
                 expect(scale.frequencyLabels.keys, [
-                  20,
+                  // DC has its own cell. At 960 px the 16 Hz label also fits.
+                  bars ? 0 : 16,
+                  if (bars && size.width == 960) 16,
+                  // 16 and 20 may collide at intermediate widths. The other
+                  // existing labels must still fit; the wide scale tests both.
+                  if (scale.frequencyLabels.containsKey(20)) 20,
                   50,
                   100,
                   200,

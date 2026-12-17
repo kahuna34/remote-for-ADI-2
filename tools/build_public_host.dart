@@ -3,6 +3,8 @@
 // sufficient. Never edit the developer's root pubspec or library feature flag.
 import 'dart:io';
 
+import 'build_browser.dart';
+
 const _excluded = {
   '.git',
   '.dart_tool',
@@ -11,6 +13,7 @@ const _excluded = {
   'Pods',
   '.symlinks',
   'eq_library',
+  'browser.bundle',
 };
 
 Future<void> _copyTree(Directory source, Directory target) async {
@@ -35,6 +38,12 @@ Future<void> preparePublicHost(Directory source, Directory target) async {
     await _copyTree(
       Directory('${source.path}/$name'),
       Directory('${target.path}/$name'),
+    );
+  }
+  if (await Directory('${source.path}/web').exists()) {
+    await _copyTree(
+      Directory('${source.path}/web'),
+      Directory('${target.path}/web'),
     );
   }
   for (final name in ['pubspec.yaml', 'pubspec.lock']) {
@@ -92,10 +101,12 @@ Future<void> main(List<String> arguments) async {
         mode: ProcessStartMode.inheritStdio,
       );
       final code = await process.exitCode;
-      if (code != 0)
+      if (code != 0) {
         throw ProcessException(flutter, args, 'Public host build failed', code);
+      }
     }
 
+    await buildBrowser(temporary, flutter);
     await run(['pub', 'get', '--offline']);
     await run([
       'build',

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../analyzer/header_content.dart';
+import '../desktop/host_interface.dart';
 
 import '../eq/eq_library.dart';
 import '../protocol/adi2_params.dart';
@@ -277,10 +278,11 @@ class EasyTile {
 
   factory EasyTile.defaults(EasyTileType type) {
     final rule = EasyTileSizeRule.forType(type);
+    final slider = hostHasInterface ? _hostSliderDefault(type) : null;
     return EasyTile(
       type: type,
-      size: rule.defaultSize,
-      height: rule.defaultHeight,
+      size: slider?.$1 ?? rule.defaultSize,
+      height: slider?.$2 ?? rule.defaultHeight,
       param: switch (type) {
         EasyTileType.setup || EasyTileType.eqPreset => 1,
         EasyTileType.sourceDirect => 0,
@@ -301,7 +303,35 @@ class EasyTile {
     EasyTileType type,
     EasyTileSize size,
     double height,
-  ) => EasyTileSizeRule.forType(type).supports(size, height);
+  ) => hostHasInterface && _hostSliderDefault(type) != null
+      ? _hostSliderShape(type, size, height)
+      : EasyTileSizeRule.forType(type).supports(size, height);
+
+  /// Host: Bass/Treble/Balance sind Slider. Sinnvoll sind nur Formen, in denen
+  /// ein Slider Platz hat: Bass/Treble senkrecht (schmal und hoch) oder
+  /// waagerecht (mindestens halbe Breite, flach); Balance nur waagerecht.
+  static bool _hostSliderShape(
+    EasyTileType type,
+    EasyTileSize size,
+    double height,
+  ) {
+    // Waagerecht ab 3/5 Breite, senkrecht nur in voller Höhe mit 1/4 oder
+    // 1/3 Breite; kürzere Fader und schmalere Streifen sind nicht bedienbar.
+    final flat = (height == 0.5 || height == 1.0) && size.units >= 36;
+    if (type == EasyTileType.balance) return flat;
+    final upright = height == 2.0 && (size.units == 15 || size.units == 20);
+    return flat || upright;
+  }
+
+  static (EasyTileSize, double)? _hostSliderDefault(EasyTileType type) =>
+      switch (type) {
+        EasyTileType.bass || EasyTileType.treble => (EasyTileSize.single, 2.0),
+        EasyTileType.balance => (EasyTileSize.full, 1.0),
+        _ => null,
+      };
+
+  /// Host: senkrechter Slider für Bass/Treble in hohen Kacheln.
+  bool get hostSliderUpright => heightUnits >= 2;
 
   /// Nearest shape measured in quarter-width / height units.
   EasyTile normalizeShape() {
@@ -435,6 +465,8 @@ class EasyTile {
         final source = outputParams(
           variant,
           phones: output != 3,
+          // Persisted raw choices include the DAC-mode source at index 6.
+          basicMode: 5,
         ).firstWhere((d) => d.index == OutIdx.source);
         if (!inRange(source.min, source.max)) return null;
       case EasyTileType.basicMode:

@@ -4,12 +4,17 @@ import 'package:adi2_remote/protocol/adi2_params.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('Pro offline: Loopback nur an Line und Phones 3/4', () {
-    final m = offlineDefaults(Adi2Variant.pro);
-    expect(m.containsKey(Adi2Addr.line << 8 | OutIdx.loopback), isTrue);
-    expect(m.containsKey(Adi2Addr.ph12 << 8 | OutIdx.loopback), isFalse);
-    expect(m.containsKey(Adi2Addr.ph34 << 8 | OutIdx.loopback), isTrue);
-  });
+  for (final variant in Adi2Variant.values) {
+    test('${variant.name} offline: only physical loopback parameters', () {
+      final m = offlineDefaults(variant);
+      expect(m.containsKey(Adi2Addr.line << 8 | OutIdx.loopback), isTrue);
+      expect(
+        m.containsKey(Adi2Addr.ph12 << 8 | OutIdx.loopback),
+        variant.isDac,
+      );
+      expect(m.containsKey(Adi2Addr.ph34 << 8 | OutIdx.loopback), isTrue);
+    });
+  }
 
   test('Jede Auswahl hat genau so viele Optionen wie Werte', () {
     final bad = <String>[];

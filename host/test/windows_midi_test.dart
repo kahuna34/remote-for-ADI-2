@@ -149,6 +149,42 @@ void main() {
     },
   );
 
+  test(
+    'PnP power cycle detects and reopens with the same packet subscription',
+    () async {
+      var names = ['ADI-2 DAC (99000001)'];
+      midi = DesktopMidi(
+        platform: TargetPlatform.windows,
+        processStarter: helpers.start,
+        windowsNameQuery: () async => names,
+      )..onLost = () => lost++;
+      final received = <Uint8List>[];
+      final subscription = midi.packets.listen(received.add);
+      addTearDown(subscription.cancel);
+      await midi.open();
+      final first = helpers.sessions.single;
+      first.line('f001f7');
+      await Future<void>.delayed(Duration.zero);
+      names = [];
+      expect(await midi.detect(), isNull);
+      expect(lost, 1);
+      expect(first.stdinClosed, isTrue);
+      expect(midi.portInUse, isFalse);
+      names = ['ADI-2 DAC (99000001)'];
+      expect(await midi.detect(), 'ADI-2 DAC (99000001)');
+      await midi.open();
+      helpers.sessions.last.line('f002f7');
+      await Future<void>.delayed(Duration.zero);
+      expect(received, [
+        [0xf0, 1, 0xf7],
+        [0xf0, 2, 0xf7],
+      ]);
+      expect(helpers.sessions, hasLength(2));
+      expect(midi.portInUse, isTrue);
+      expect(lost, 1);
+    },
+  );
+
   test('malformed data reports loss', () async {
     await midi.open();
     helpers.sessions.single.line('not hex');

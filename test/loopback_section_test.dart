@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:adi2_remote/device/adi2_controller.dart';
+import 'package:adi2_remote/analyzer/analyzer_controller.dart';
+import 'package:adi2_remote/protocol/usb_record_channels.dart';
 import 'package:adi2_remote/device/backup.dart';
 import 'package:adi2_remote/device/loopback.dart';
 import 'package:adi2_remote/device/usb_cc_mode.dart';
@@ -107,7 +109,7 @@ void main() {
         (tester) async {
           final ctrl = await show(tester, variant, language: language);
           try {
-            if (variant == Adi2Variant.pro) {
+            if (variant.hasInput) {
               expect(row(Adi2Addr.ph12), findsNothing);
               expect(row(Adi2Addr.line), findsOneWidget);
               expect(row(Adi2Addr.ph34), findsOneWidget);
@@ -175,7 +177,7 @@ void main() {
   ) async {
     final ctrl = await show(tester, Adi2Variant.pro4ex);
     try {
-      ctrl.updateMode(UsbCcMode.stereo);
+      ctrl.updateMode(UsbCcMode.multi);
       // Line Out belegt 1/2, Phones 3/4 ist aus.
       ctrl.set(
         Adi2Addr.line,
@@ -224,13 +226,206 @@ void main() {
         'post FX = after EQ/effects',
         'post −6 dB = after EQ/effects with 6 dB of headroom',
         'USB target = recording channels on the computer',
-        '5/6 requires CC mode Multi-channel. Change it on the device under SETUP → Options → Device Mode / DSD → CC-Mode with USB disconnected.',
+        '3/4 and 5/6 require CC mode Multi-channel. Change it on the device under SETUP → Options → Device Mode / DSD → CC-Mode with USB disconnected.',
       ]) {
         expect(find.text(text), findsOneWidget);
       }
       await tap(tester, find.text(tr('Schließen')));
       expect(find.byType(BottomSheet), findsNothing);
     } finally {
+      ctrl.dispose();
+    }
+  });
+
+  Finder target(int address, int pair) =>
+      find.byKey(ValueKey('desktop-loopback-target-$address-$pair'));
+
+  Future<void> showDesktop(
+    WidgetTester tester,
+    _Controller ctrl, {
+    AnalyzerController? analyzer,
+  }) async {
+    await tester.binding.setSurfaceSize(const Size(640, 900));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: LoopbackSection(ctrl: ctrl, desktop: true, analyzer: analyzer),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  for (final language in AppLanguage.values) {
+    for (final variant in Adi2Variant.values.where((v) => v.hasInput)) {
+      testWidgets(
+        'desktop ${variant.name} ${language.name}: direct tap/target segments and live pair sources',
+        (tester) async {
+          final ctrl = await show(tester, variant, language: language);
+          try {
+            ctrl.updateMode(UsbCcMode.multi);
+            await showDesktop(tester, ctrl);
+            expect(find.byType(DropdownButton<int>), findsNothing);
+            expect(find.textContaining('replaced by'), findsNothing);
+            expect(find.textContaining('ersetzt durch'), findsNothing);
+            for (var pair = 0; pair < 3; pair++) {
+              expect(
+                find.text(
+                  'USB ${usbRecordPair(pair)} · ${tr(usbRecordInputs[pair].label)}',
+                ),
+                findsOneWidget,
+              );
+            }
+            ctrl.writes.clear();
+            for (final output in outputsFor(
+              variant,
+            ).where((o) => hasOwnLoopback(variant, o.address))) {
+              for (var pair = 0; pair < 3; pair++) {
+                await tap(tester, target(output.address, pair));
+                for (var t = 1; t <= 3; t++) {
+                  await tap(
+                    tester,
+                    find.byKey(
+                      ValueKey('desktop-loopback-tap-${output.address}-$t'),
+                    ),
+                  );
+                  expect(ctrl.writes.last, (
+                    output.address,
+                    OutIdx.loopback,
+                    3 * pair + t,
+                  ));
+                  final source = trf('{Ausgang} (Loopback, {Abgriff})', {
+                    'Ausgang': output.name,
+                    'Abgriff': tr(
+                      ['', 'pre FX', 'post FX', 'post FX −6 dB'][t],
+                    ),
+                  });
+                  expect(
+                    find.text('USB ${usbRecordPair(pair)} · $source'),
+                    findsOneWidget,
+                  );
+                  expect(
+                    find.text(
+                      trf('statt {Eingang}', {
+                        'Eingang': tr(usbRecordInputs[pair].label),
+                      }),
+                    ),
+                    findsOneWidget,
+                  );
+                }
+              }
+              await tap(tester, target(output.address, -1));
+              expect(ctrl.writes.last, (output.address, OutIdx.loopback, 0));
+              expect(
+                find.textContaining(tr('statt {Eingang}').split('{').first),
+                findsNothing,
+              );
+            }
+            // External device changes update the recording rows without routing writes.
+            ctrl.set(Adi2Addr.line, OutIdx.loopback, 5);
+            ctrl.writes.clear();
+            await tester.pumpAndSettle();
+            expect(
+              find.text('USB 3/4 · ${tr('Line Out')} (Loopback, post FX)'),
+              findsOneWidget,
+            );
+            expect(ctrl.writes, isEmpty);
+            expect(tester.takeException(), isNull);
+          } finally {
+            await tester.pumpWidget(const SizedBox());
+            ctrl.dispose();
+          }
+        },
+      );
+    }
+  }
+
+  testWidgets(
+    'desktop targets are independent per output, occupied pairs and Stereo are disabled',
+    (tester) async {
+      final ctrl = await show(tester, Adi2Variant.pro);
+      final analyzer = AnalyzerController()
+        ..captureChannels = 6
+        ..hasCaptureLayout = true;
+      try {
+        ctrl.set(Adi2Addr.line, OutIdx.loopback, 2);
+        ctrl.set(Adi2Addr.ph34, OutIdx.loopback, 5);
+        await showDesktop(tester, ctrl, analyzer: analyzer);
+        OutlinedButton button(int address, int pair) =>
+            tester.widget<OutlinedButton>(target(address, pair));
+        expect(
+          [
+            for (var p = 0; p < 3; p++)
+              button(Adi2Addr.line, p).onPressed != null,
+          ],
+          [true, false, true],
+        );
+        expect(
+          [
+            for (var p = 0; p < 3; p++)
+              button(Adi2Addr.ph34, p).onPressed != null,
+          ],
+          [false, true, true],
+        );
+        expect(find.byIcon(Icons.arrow_forward), findsNWidgets(2));
+        final before = ctrl.writes.length;
+        await tap(tester, target(Adi2Addr.line, 1));
+        expect(ctrl.writes, hasLength(before));
+        await tap(tester, target(Adi2Addr.ph34, 2));
+        expect(ctrl.writes.last, (Adi2Addr.ph34, OutIdx.loopback, 8));
+        expect(ctrl.value(Adi2Addr.line, OutIdx.loopback), 2);
+        ctrl.updateMode(UsbCcMode.stereo);
+        await tester.pumpAndSettle();
+        for (final a in [Adi2Addr.line, Adi2Addr.ph34]) {
+          for (final p in [1, 2]) {
+            expect(button(a, p).onPressed, isNull);
+          }
+        }
+        final count = ctrl.writes.length;
+        await tap(tester, target(Adi2Addr.line, 2));
+        expect(ctrl.writes, hasLength(count));
+        expect(
+          find.text(tr('Im Stereo-Modus nicht verfügbar')),
+          findsNWidgets(2),
+        );
+        // Existing routes still show what the device reported, even in Stereo.
+        expect(
+          find.text('USB 5/6 · ${tr('Phones 3/4')} (Loopback, post FX)'),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        analyzer.dispose();
+        ctrl.dispose();
+      }
+    },
+  );
+
+  testWidgets('desktop DAC keeps one shared loopback and a single USB pair', (
+    tester,
+  ) async {
+    final ctrl = await show(tester, Adi2Variant.dac);
+    try {
+      await showDesktop(tester, ctrl);
+      expect(find.text(tr('Gilt für alle Ausgänge')), findsOneWidget);
+      expect(find.textContaining('Analog In'), findsNothing);
+      expect(target(Adi2Addr.line, 1), findsNothing);
+      expect(target(Adi2Addr.line, 2), findsNothing);
+      await tap(tester, target(Adi2Addr.line, 0));
+      for (final o in outputsFor(Adi2Variant.dac)) {
+        expect(ctrl.value(o.address, OutIdx.loopback), 2);
+      }
+      await tap(
+        tester,
+        find.byKey(ValueKey('desktop-loopback-tap-${Adi2Addr.line}-3')),
+      );
+      expect(ctrl.writes.last, (Adi2Addr.line, OutIdx.loopback, 3));
+      expect(find.text('USB 1/2 · Loopback (post FX −6 dB)'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
       ctrl.dispose();
     }
   });
@@ -262,9 +457,9 @@ void main() {
         expect(
           choice(
             Adi2Addr.line,
-            '5/6 nur mit CC-Modus Multi-channel (am Gerät ohne USB-Verbindung umstellen).',
+            '3/4 und 5/6 nur mit CC-Modus Multi-channel (am Gerät ohne USB-Verbindung umstellen).',
           ),
-          findsOneWidget,
+          mode == UsbCcMode.stereo ? findsOneWidget : findsNothing,
         );
         if (mode == UsbCcMode.stereo) {
           ctrl.set(Adi2Addr.line, OutIdx.loopback, 8);
@@ -275,10 +470,13 @@ void main() {
           );
           expect(tester.widget<ParamChoices>(choices.at(1)).selected, 2);
           await tap(tester, choice(Adi2Addr.line, '3/4'));
-          expect(ctrl.value(Adi2Addr.line, OutIdx.loopback), 5);
+          expect(
+            ctrl.value(Adi2Addr.line, OutIdx.loopback),
+            8,
+          ); // 3/4 also disabled in Stereo.
           expect(
             choice(Adi2Addr.line, '5/6 (im Stereo-Modus nicht verfügbar)'),
-            findsNothing,
+            findsOneWidget,
           );
           ctrl.updateMode(UsbCcMode.multi);
           await tester.pumpAndSettle();

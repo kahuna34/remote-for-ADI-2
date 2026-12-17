@@ -50,6 +50,7 @@ abstract final class EqDisplayMode {
   }
 
   static void _apply() {
+    if (kIsWeb) return;
     final fullscreen = _fullscreen != null;
     final keepPortrait = fullscreen && _keepPortrait;
     final rotate =

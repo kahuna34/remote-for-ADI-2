@@ -56,6 +56,8 @@ class _NativeProcess implements AuxiliaryProcess {
 /// Each window gets its own engine AND process (independent OpenGL context).
 class DesktopAuxiliaryWindows extends DesktopWindows {
   DesktopAuxiliaryWindows({
+    this.deviceId,
+    this.windowId,
     String? executable,
     String? appImage,
     AuxiliaryProcessStarter? start,
@@ -73,10 +75,12 @@ class DesktopAuxiliaryWindows extends DesktopWindows {
            : executable ?? Platform.resolvedExecutable,
        _start = start ?? _startNative;
   final String executable;
+  final String? deviceId, windowId;
   final AuxiliaryProcessStarter _start;
   final Duration startupTimeout, closeTimeout;
   final _children = <AuxiliaryWindow, AuxiliaryProcess>{};
   final _opening = <AuxiliaryWindow, Future<void>>{};
+  final _closingChildren = <AuxiliaryProcess>{};
   bool _closing = false;
   @override
   bool isOpen(AuxiliaryWindow kind) => _children.containsKey(kind);
@@ -107,7 +111,11 @@ class DesktopAuxiliaryWindows extends DesktopWindows {
   Future<void> _open(AuxiliaryWindow kind) async {
     var child = _children[kind];
     if (child == null) {
-      child = await _start(executable, ['--window=${kind.name}']);
+      child = await _start(executable, [
+        '--window=${kind.name}',
+        if (deviceId != null) '--device=$deviceId',
+        if (windowId != null) '--window-id=$windowId',
+      ]);
       // closeAll may have run while Process.start was still pending.
       if (_closing) {
         unawaited(child.ready.catchError((Object _) {}));
@@ -127,10 +135,11 @@ class DesktopAuxiliaryWindows extends DesktopWindows {
       } catch (_) {
         child.kill(ProcessSignal.sigkill);
         _remove(kind, child);
+        if (_closingChildren.remove(child)) return;
         throw StateError('Auxiliary window did not start');
       }
     }
-    if (_closing) {
+    if (_closing || _closingChildren.remove(child)) {
       child.kill(ProcessSignal.sigkill);
       return;
     }
@@ -140,8 +149,21 @@ class DesktopAuxiliaryWindows extends DesktopWindows {
       // Do not create an untracked duplicate if a control pipe fails.
       child.kill(ProcessSignal.sigkill);
       _remove(kind, child);
+      if (_closingChildren.remove(child)) return;
       throw StateError('Auxiliary window control unavailable');
     }
+    _closingChildren.remove(child);
+  }
+
+  @override
+  Future<void> close(AuxiliaryWindow kind) async {
+    final child = _children[kind];
+    if (child == null) return;
+    if (_opening.containsKey(kind)) _closingChildren.add(child);
+    await _stop(child);
+    // Normally exitCode already removes it. Also clear hung processes after
+    // the final kill so the main surface cannot retain a stale active button.
+    _remove(kind, child);
   }
 
   Future<void> refreshConnection() =>

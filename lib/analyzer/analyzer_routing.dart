@@ -1,4 +1,4 @@
-import 'dart:async';
+import 'analyzer_multichannel.dart';
 
 import '../app_settings.dart';
 import '../device/adi2_controller.dart';
@@ -8,6 +8,41 @@ import '../protocol/adi2_codec.dart';
 import '../protocol/adi2_params.dart';
 
 List<int> analyzerOutputAddresses(Adi2Controller ctrl) => loopbackOutputs(ctrl);
+
+/// A live device status is required before identifying USB recording inputs.
+bool usbCaptureAvailable(Adi2Controller c) =>
+    c.variant?.hasInput == true &&
+    c.state == ConnState.connected &&
+    !c.offline &&
+    !c.hostReconnecting &&
+    c.status != null &&
+    c.status!.raw.length >= 10 &&
+    usbRecordingInBasicMode(c.status!.deviceMode);
+
+/// Shared by the input meters and the app analyzer. Optimistic writes cannot
+/// prove that recording 1/2 still carries the AD converter rather than loopback.
+({bool analog, List<int> loopbacks}) analogCaptureRoute(Adi2Controller c) {
+  final v = c.variant;
+  if (v == null || !v.hasInput) return (analog: false, loopbacks: []);
+  var known = usbCaptureAvailable(c);
+  final occupants = <int>[];
+  for (final output in [
+    Adi2Addr.line,
+    Adi2Addr.ph12,
+    if (v.hasPhones34) Adi2Addr.ph34,
+  ]) {
+    if (!hasOwnLoopback(v, output)) continue;
+    final raw = c.confirmedValue(output, OutIdx.loopback);
+    if (raw != c.value(output, OutIdx.loopback)) known = false;
+    if (raw == null || raw < 0 || raw > 9) {
+      known = false;
+      continue;
+    }
+    final route = decodeLoopback(raw, hasInput: true);
+    if (route.tap != 0 && route.pair == 0) occupants.add(output);
+  }
+  return (analog: known && occupants.isEmpty, loopbacks: occupants);
+}
 
 /// DAC status bits are verified for Line/Phones/IEM. Pro status bits have a
 /// different meaning; use the selected output there rather than guessing.
@@ -53,53 +88,24 @@ void routeAnalyzerLoopback(
   setLoopbackRoute(ctrl, address, tap: tap, pair: 0, onDisplaced: onDisplaced);
 }
 
-/// Only real output transitions while visible may schedule automatic writes.
-/// Readbacks and unrelated settings never reconcile a manually changed route.
+/// Routing writes are exclusively explicit user actions via configure().
+/// Output selection, settings notifications and MIDI readbacks never write.
 class AnalyzerRouting {
-  AnalyzerRouting(this.ctrl, {this.onDisplaced}) {
-    _lastAddress = address;
-    _lastConfiguration = _configuration;
-    _connected = ctrl?.state == ConnState.connected;
-    ctrl?.addListener(_observe);
-    ctrl?.selectedOutputChanges.addListener(_observe);
-    AppSettings.instance.addListener(_observe);
-  }
+  AnalyzerRouting(this.ctrl, {this.onDisplaced});
   final Adi2Controller? ctrl;
   final void Function(int address, int pair)? onDisplaced;
-  bool _active = false, _disposed = false;
-  bool _connected = false;
-  int? _lastAddress;
-  late (int, int, bool) _lastConfiguration;
-  Timer? _debounce;
+  bool _disposed = false;
 
-  (int, int, bool) get _configuration => (
-    AppSettings.instance.analyzerLoopbackOutput,
-    AppSettings.instance.analyzerLoopbackTap,
-    AppSettings.instance.analyzerLoopbackConfirmed,
-  );
-
-  void setActive(bool active) {
-    if (_disposed || _active == active) return;
-    _active = active;
-    _cancel();
-    // Showing/reopening the analyzer must not overwrite existing routing.
-    _lastAddress = address;
-  }
-
-  bool get _canAutomate =>
-      _active &&
-      ctrl?.state == ConnState.connected &&
-      ctrl?.variant?.isDac == false &&
-      ctrl?.analyzerSelfTestActive == false &&
-      AppSettings.instance.analyzerLoopbackOutput == 0 &&
-      AppSettings.instance.analyzerLoopbackConfirmed &&
-      tap != 0;
+  // Visibility still belongs to the callers' lifecycle API, but cannot route.
+  void setActive(bool active) {}
 
   int? get address {
     final c = ctrl;
     if (c == null || c.variant == null) return null;
     if (c.variant!.isDac) return dacLoopbackAddress(c);
     final selected = AppSettings.instance.analyzerLoopbackOutput;
+    // A saved Phones 1/2 selection predates the physical routing restriction.
+    if (selected == Adi2Addr.ph12) return Adi2Addr.line;
     return selected == 0
         ? activeAnalyzerOutput(c)
         : analyzerOutputAddresses(c).where((a) => a == selected).firstOrNull ??
@@ -128,15 +134,13 @@ class AnalyzerRouting {
 
   Future<void> configure({required int output, required int tap}) async {
     if (_disposed || ctrl?.analyzerSelfTestActive == true) return;
-    _cancel();
+    if (ctrl?.variant?.hasInput == true && output == Adi2Addr.ph12) return;
     final previous = address;
     // Persist the explicit user action. Settings notifications alone never write.
     final saved = AppSettings.instance.setAnalyzerRouting(
       output: ctrl?.variant?.isDac == true ? 0 : output,
       tap: tap,
     );
-    _cancel();
-    _lastAddress = address;
     if (AppSettings.instance.analyzerLoopbackConfirmed && ctrl != null) {
       final target = tap == 0 ? previous : address;
       final raw = target == null
@@ -155,48 +159,23 @@ class AnalyzerRouting {
     await saved;
   }
 
-  void _cancel() {
-    _debounce?.cancel();
-    _debounce = null;
-  }
-
-  void _observe() {
-    if (_disposed) return;
-    final target = address;
-    final changed = _lastAddress != null && target != _lastAddress;
-    _lastAddress = target;
-    final configuration = _configuration;
-    final connected = ctrl?.state == ConnState.connected;
-    final reset =
-        configuration != _lastConfiguration || connected != _connected;
-    _lastConfiguration = configuration;
-    _connected = connected;
-    if (reset || !_canAutomate) {
-      _cancel();
-      return;
-    }
-    if (!changed) return;
-    _cancel();
-    if (target == null) return;
-    final selectedTap = tap;
-    _debounce = Timer(const Duration(seconds: 1), () {
-      _debounce = null;
-      if (!_canAutomate || address != target || tap != selectedTap) return;
-      // One attempt per transition, even if a late/stale readback disagrees.
-      routeAnalyzerLoopback(
-        ctrl!,
-        target,
-        selectedTap,
-        onDisplaced: onDisplaced,
-      );
-    });
-  }
-
   void dispose() {
     _disposed = true;
-    _cancel();
-    ctrl?.removeListener(_observe);
-    ctrl?.selectedOutputChanges.removeListener(_observe);
-    AppSettings.instance.removeListener(_observe);
   }
+}
+
+/// Only confirmed MIDI values identify a live capture pair.
+List<CapturePair> analyzerCapturePairs(Adi2Controller? ctrl, int channels) {
+  if (ctrl?.variant == null || ctrl!.variant!.isDac) return const [];
+  return resolveCapturePairs(channels, {
+    for (final address in [
+      Adi2Addr.line,
+      Adi2Addr.ph12,
+      if (ctrl.variant!.hasPhones34) Adi2Addr.ph34,
+    ])
+      if (hasOwnLoopback(ctrl.variant!, address))
+        address: ctrl.offline
+            ? ctrl.value(address, OutIdx.loopback)
+            : ctrl.confirmedValue(address, OutIdx.loopback),
+  });
 }

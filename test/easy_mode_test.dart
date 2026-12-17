@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:adi2_remote/app_settings.dart';
 import 'package:adi2_remote/device/adi2_controller.dart';
 import 'package:adi2_remote/device/offline_defaults.dart';
@@ -8,6 +9,8 @@ import 'package:adi2_remote/l10n/l10n.dart';
 import 'package:adi2_remote/media/now_playing.dart';
 import 'package:adi2_remote/protocol/adi2_codec.dart';
 import 'package:adi2_remote/protocol/adi2_params.dart';
+import 'package:adi2_remote/protocol/adi2_status.dart';
+import 'package:adi2_remote/ui/source_option.dart';
 import 'package:adi2_remote/ui/app_settings_page.dart';
 import 'package:adi2_remote/ui/easy_mode_editor.dart';
 import 'package:adi2_remote/ui/eq_page.dart';
@@ -388,6 +391,76 @@ void main() {
     expect(find.byIcon(Icons.push_pin_outlined), findsNothing);
     expect(ctrl.writes, isEmpty);
   });
+
+  testWidgets('Desktop: mouse drags tiles at once, dots and right click open', (
+    tester,
+  ) async {
+    await settings.setEasyLayout(
+      ctrl.variant,
+      EasyLayout(
+        tiles: [
+          const EasyTile(type: EasyTileType.mute),
+          const EasyTile(type: EasyTileType.dim),
+          const EasyTile(type: EasyTileType.loudness),
+        ],
+      ),
+    );
+    await show(tester, EasyModeEditor(ctrl: ctrl), size: const Size(1400, 900));
+    expect(find.text(tr('ziehen = verschieben')), findsOneWidget);
+    final tile = find.byKey(const ValueKey('easy-tile-0'));
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
+    final origin = tester.getCenter(tile);
+    final width = tester.getSize(tile).width + 8;
+    final mouse = await tester.startGesture(
+      origin,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+    await mouse.moveTo(origin + Offset(width * 2, 0));
+    await tester.pump(const Duration(milliseconds: 100));
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(settings.easyLayout(ctrl.variant).tiles[0].x, 30);
+    // Ein Klick ohne Bewegung bleibt ein Klick: Bearbeiten öffnet sich.
+    await tester.tap(find.byKey(const ValueKey('easy-edit-1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('easy-edit-1')), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+
+    final layout = EasyLayout(
+      tiles: [
+        const EasyTile(type: EasyTileType.sourceDirect, param: 4),
+        const EasyTile(type: EasyTileType.eqPreset, param: 1),
+      ],
+    );
+    await show(
+      tester,
+      Scaffold(
+        body: OutputsPage(ctrl: ctrl, easyLayout: layout),
+      ),
+      size: const Size(1400, 900),
+    );
+    await tester.tap(find.byKey(const ValueKey('easy-more-1')));
+    await tester.pumpAndSettle();
+    expect(find.byType(EqPage), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await show(
+      tester,
+      Scaffold(
+        body: OutputsPage(ctrl: ctrl, easyLayout: layout),
+      ),
+      size: const Size(1400, 900),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('easy-tile-1')),
+      buttons: kSecondaryMouseButton,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(EqPage), findsOneWidget);
+    expect(ctrl.writes, isEmpty);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   testWidgets('Pinned drag adopts a new grid anchor and remains pinned', (
     tester,
@@ -1102,6 +1175,110 @@ void main() {
     },
   );
 
+  testWidgets(
+    'Custom source segments and direct tiles explain unavailable values',
+    (tester) async {
+      ctrl.status = Adi2Status(List.filled(13, 0)..[9] = 1);
+      ctrl.values[Adi2Addr.line << 8 | OutIdx.source] = 4;
+      await show(
+        tester,
+        Scaffold(
+          body: OutputsPage(
+            ctrl: ctrl,
+            easyLayout: EasyLayout(
+              tiles: [
+                const EasyTile(
+                  type: EasyTileType.source,
+                  size: EasyTileSize.full,
+                  output: Adi2Addr.line,
+                ),
+                const EasyTile(
+                  type: EasyTileType.sourceDirect,
+                  size: EasyTileSize.full,
+                  output: Adi2Addr.line,
+                  param: 4,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      for (final raw in [4, 5]) {
+        final segment = find.byKey(ValueKey('easy-segment-0-$raw'));
+        expect(tester.widget<TextButton>(segment).onPressed, isNull);
+        final label = find.descendant(of: segment, matching: find.byType(Text));
+        expect(
+          tester.widget<Text>(label).style!.decoration,
+          TextDecoration.lineThrough,
+        );
+        final option = find
+            .ancestor(of: segment, matching: find.byType(SourceOption))
+            .first;
+        expect(
+          tester.widget<SourceOption>(option).reason,
+          'Im Modus AD/DA nicht verfügbar',
+        );
+        expect(
+          tester
+              .widget<Opacity>(
+                find
+                    .descendant(of: option, matching: find.byType(Opacity))
+                    .first,
+              )
+              .opacity,
+          0.33,
+        );
+        final before = ctrl.writes.length;
+        await tester.tap(segment);
+        await tester.pumpAndSettle();
+        expect(ctrl.writes.length, before);
+      }
+      final direct = find.byKey(const ValueKey('easy-tile-1'));
+      final ink = tester.widget<InkWell>(
+        find.descendant(of: direct, matching: find.byType(InkWell)).first,
+      );
+      expect(ink.onTap, isNull);
+      final directOption = find
+          .ancestor(of: direct, matching: find.byType(SourceOption))
+          .first;
+      expect(
+        tester.widget<SourceOption>(directOption).reason,
+        'Im Modus AD/DA nicht verfügbar',
+      );
+      final directLabel = find.descendant(
+        of: direct,
+        matching: find.text(
+          easyTileTitle(
+            const EasyTile(type: EasyTileType.sourceDirect, param: 4),
+            ctrl,
+          ),
+        ),
+      );
+      expect(
+        tester.widget<Text>(directLabel).style!.decoration,
+        TextDecoration.lineThrough,
+      );
+      final before = ctrl.writes.length;
+      await tester.tap(direct);
+      await tester.pumpAndSettle();
+      expect(ctrl.writes.length, before);
+      // Available sources retain their normal write path.
+      await tester.tap(find.byKey(const ValueKey('easy-segment-0-1')));
+      await tester.pumpAndSettle();
+      expect(ctrl.writes.last, (Adi2Addr.line, OutIdx.source, 1));
+      ctrl.status = Adi2Status(List.filled(13, 0)..[9] = 5);
+      ctrl.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TextButton>(find.byKey(const ValueKey('easy-segment-0-5')))
+            .onPressed,
+        isNotNull,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('Volume hold release cancels the guarded upward ramp', (
     tester,
   ) async {
@@ -1201,7 +1378,11 @@ void main() {
     await tester.tap(find.text('Abbrechen'));
     await tester.pumpAndSettle();
     // The preview routes every tile tap to the editor, even over +/-.
-    await tester.tap(find.byKey(const ValueKey('easy-step-0-plus')));
+    // Its operating controls are intentionally inside IgnorePointer, so tap
+    // their position on the editor surface that receives the gesture.
+    await tester.tapAt(
+      tester.getCenter(find.byKey(const ValueKey('easy-step-0-plus'))),
+    );
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
     expect(find.byKey(const ValueKey('easy-save-tile')), findsOneWidget);

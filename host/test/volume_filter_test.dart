@@ -35,6 +35,37 @@ void main() {
     expect(filter.filter(set([volume(-100)])), isNull);
   });
 
+  for (final model in Adi2Model.values) {
+    test(
+      'Round 44 ${model.name}: reject legacy Phones loopback before MIDI',
+      () {
+        for (var raw = 0; raw <= (model == Adi2Model.dac ? 3 : 9); raw++) {
+          final bytes = buildSetParams(model.id, [
+            Adi2Param(Adi2Addr.ph12, OutIdx.loopback, raw),
+          ]).single;
+          final result = filter.filter(bytes);
+          if (model == Adi2Model.dac) {
+            expect(result, bytes); // Shared DAC value is unchanged.
+            expect(filter.limited, isFalse);
+          } else {
+            expect(result, isNull);
+            expect(filter.limited, isTrue);
+          }
+        }
+        const params = [
+          Adi2Param(Adi2Addr.line, OutIdx.loopback, 2),
+          Adi2Param(Adi2Addr.ph12, OutIdx.loopback, 3),
+          Adi2Param(Adi2Addr.ph34, OutIdx.loopback, 5),
+        ];
+        final result = filter.filter(buildSetParams(model.id, params).single)!;
+        expect(
+          (parseSysex(result) as Adi2ParamsMessage).params,
+          model == Adi2Model.dac ? params : [params.first, params.last],
+        );
+      },
+    );
+  }
+
   test('Anheben nur mit Freigabe, maximal gemeinsame Rampenrate', () {
     filter.heartbeat();
     now += const Duration(milliseconds: volTickMs);
@@ -114,6 +145,36 @@ void main() {
     expect(filter.filter(set([volume(-700)])), isNotNull);
   });
 
+  test('Local setup access admits only exact load/factory messages; remote stays blocked', () {
+    for (var slot = 1; slot <= 9; slot++) {
+      final bytes = buildLoadSetup(0x71, slot);
+      expect(
+        filter.filter(bytes, localSetupAccess: true),
+        orderedEquals(bytes),
+      );
+      expect(filter.filter(bytes), isNull);
+      expect(filter.limited, isTrue);
+    }
+    final factory = buildLoadFactory(0x71);
+    expect(
+      filter.filter(factory, localSetupAccess: true),
+      orderedEquals(factory),
+    );
+    expect(filter.filter(factory), isNull);
+    expect(
+      filter.filter(buildLoadSetup(0x71, 0), localSetupAccess: true),
+      isNull,
+    );
+    expect(
+      filter.filter(
+        Uint8List.fromList([...factory.take(factory.length - 1), 0, 0xf7]),
+        localSetupAccess: true,
+      ),
+      isNull,
+    );
+    // The exception never grants volume/unmute privileges.
+    expect(filter.filter(set([volume(0)]), localSetupAccess: true), isNull);
+  });
   test('Unbekannter Ausgangswert und verstecktes Setup-Laden gesperrt', () {
     expect(filter.filter(set([const Adi2Param(6, OutIdx.volume, 0)])), isNull);
     expect(filter.filter(buildLoadSetup(0x71, 1)), isNull);

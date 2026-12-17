@@ -30,6 +30,150 @@ AnalyzerFrame transportFrame(int rate, AnalyzerBandResolution resolution) {
 }
 
 void main() {
+  test(
+    'old and new host band counts stay aligned in v1/v2 and native frames',
+    () {
+      for (final r in AnalyzerBandResolution.values) {
+        final f = transportFrame(48000, r);
+        final missing = 1 + 2 * r.bandsPerOctave ~/ 3;
+        final legacyCount = r.count - missing;
+        final v1 = encodeHostAnalyzerFrame(f, minFrequency: 20);
+        final v2 = encodeHostAnalyzerFrameV2(f, bars: true, minFrequency: 20);
+        expect(base64Decode(v1['bands'] as String).length ~/ 2, legacyCount);
+        expect(base64Decode(v2['b'] as String).length, legacyCount);
+        for (final wire in [
+          v1,
+          {...v2, 'sampleRate': 48000},
+        ]) {
+          final decoded = decodeHostAnalyzerFrame(wire);
+          expect(decoded.bandLevels.length, r.count);
+          expect(decoded.bandLevels.take(missing), everyElement(analyzerFloor));
+          expect(
+            decoded.bandLevels.skip(missing),
+            everyElement(closeTo(-23.4, .11)),
+          );
+        }
+        final native = AnalyzerFrame.fromMap({
+          'sampleRate': 48000,
+          'seconds': 1 / 60,
+          'spectrum': [0.0, 0.0],
+          'peak': [-120, -120],
+          'rms': [-120, -120],
+          'clipped': [false, false],
+          'bandsPerOctave': r.bandsPerOctave,
+          'bandLevels': List.filled(legacyCount, -10),
+        });
+        expect(native.bandLevels.take(missing), everyElement(analyzerFloor));
+        expect(native.bandLevels.skip(missing), everyElement(-10));
+        expect(
+          () => normalizeAnalyzerBands(List.filled(r.count + 1, 0), r),
+          throwsFormatException,
+        );
+      }
+    },
+  );
+  test(
+    'pre-DC 16 Hz counts are inferred and DC capability preserves old clients',
+    () {
+      for (final r in AnalyzerBandResolution.values) {
+        final f = transportFrame(48000, r);
+        final expected = List.generate(r.count, (i) => -10.0 - i * .5);
+        final source = AnalyzerFrame(
+          sampleRate: f.sampleRate,
+          spectrum: f.spectrum,
+          bassSpectrum: f.bassSpectrum,
+          bassBinHz: f.bassBinHz,
+          peak: f.peak,
+          rms: f.rms,
+          clipped: f.clipped,
+          bandResolution: r,
+          bandLevels: expected,
+        );
+        for (final dcBand in [false, true]) {
+          final v1 = encodeHostAnalyzerFrame(source, dcBand: dcBand);
+          final v2 = encodeHostAnalyzerFrameV2(
+            source,
+            bars: true,
+            dcBand: dcBand,
+          );
+          expect(
+            base64Decode(v1['bands'] as String).length ~/ 2,
+            r.count - (dcBand ? 0 : 1),
+          );
+          expect(
+            base64Decode(v2['b'] as String).length,
+            r.count - (dcBand ? 0 : 1),
+          );
+          for (final wire in [
+            v1,
+            {...v2, 'sampleRate': 48000},
+          ]) {
+            final bands = decodeHostAnalyzerFrame(wire).bandLevels;
+            expect(bands[0], dcBand ? expected[0] : analyzerFloor);
+            expect(bands.skip(1), expected.skip(1));
+          }
+        }
+        expect(normalizeAnalyzerBands(expected.sublist(1), r), [
+          analyzerFloor,
+          ...expected.skip(1),
+        ]);
+      }
+    },
+  );
+  test(
+    'legacy v2 line axis is remapped from 20 Hz; new axis retains 16 Hz',
+    () {
+      final f = transportFrame(48000, AnalyzerBandResolution.third);
+      final old = decodeHostAnalyzerFrame({
+        ...encodeHostAnalyzerFrameV2(f, minFrequency: 20),
+        'sampleRate': 48000,
+      });
+      final current = decodeHostAnalyzerFrame({
+        ...encodeHostAnalyzerFrameV2(f),
+        'sampleRate': 48000,
+      });
+      expect(amplitudeDb(old.spectrum.first), analyzerFloor);
+      expect(amplitudeDb(current.spectrum.first), greaterThan(analyzerFloor));
+      expect(old.spectrum.last, current.spectrum.last);
+      expect(
+        () => decodeHostAnalyzerFrame({
+          ...encodeHostAnalyzerFrameV2(f),
+          'sampleRate': 48000,
+          'minHz': 15,
+        }),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test('old v2 line axis maps from 20 Hz without inventing sub-20-Hz data', () {
+    final f = transportFrame(48000, AnalyzerBandResolution.third);
+    final old = encodeHostAnalyzerFrameV2(f, minFrequency: 20);
+    expect(old.containsKey('minHz'), isFalse);
+    final decoded = decodeHostAnalyzerFrame({...old, 'sampleRate': 48000});
+    final bytes = base64Decode(old['s'] as String);
+    double db(int i) => bytes[i] == 0 ? -120 : (bytes[i] - 1) / 2 - 115;
+    for (var i = 0; i < hostAnalyzerColumns; i++) {
+      final hz = frequencyAt(i / (hostAnalyzerColumns - 1));
+      if (hz < 20) {
+        expect(decoded.spectrum[i], 0);
+      } else {
+        final x =
+            math.log(hz / 20) / math.log(1000) * (hostAnalyzerColumns - 1);
+        final lo = x.floor().clamp(0, hostAnalyzerColumns - 1);
+        final hi = math.min(lo + 1, hostAnalyzerColumns - 1);
+        expect(
+          amplitudeDb(decoded.spectrum[i]),
+          closeTo(db(lo) + (db(hi) - db(lo)) * (x - lo), 1e-9),
+        );
+      }
+    }
+    expect(
+      () => decodeHostAnalyzerFrame({...old, 'sampleRate': 48000, 'minHz': 10}),
+      throwsFormatException,
+    );
+  });
+
   test('ChaCha20 matches RFC 8439 section 2.4.2 published cipher vector', () {
     List<int> hex(String s) => List.generate(
       s.length ~/ 2,
@@ -165,7 +309,15 @@ void main() {
             final p = encodeHostAnalyzerFrameV2(source, bars: bars);
             expect(
               p.keys,
-              unorderedEquals(['v', 'ms', 'r', bars ? 'b' : 's', 'm', 'c']),
+              unorderedEquals([
+                'v',
+                'minHz',
+                'ms',
+                'r',
+                bars ? 'b' : 's',
+                'm',
+                'c',
+              ]),
             );
             final key = randomToken();
             final wire = HostEnvelope(
@@ -250,6 +402,7 @@ void main() {
       {...db, 'r': 4},
       {...db, 'c': 4},
       {...db, 'm': 'AA=='},
+      {...db, 's': '', 'b': base64Encode(List.filled(31, 0))},
       {...db, 's': base64Encode(List.filled(257, 0))},
       {...db, 'b': '', 's': ''},
       {...db, 's': '!'},
@@ -279,6 +432,7 @@ void main() {
       {...p, 'clip': 9},
       {...p, 'v': 9},
       {...p, 'bands': ''},
+      {...p, 'bands': base64Encode(List.filled(62, 0))},
     ]) {
       expect(() => decodeHostAnalyzerFrame(bad), throwsFormatException);
     }

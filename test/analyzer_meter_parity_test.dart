@@ -31,10 +31,54 @@ void main() {
             ..status = AnalyzerStatus.running;
           addTearDown(controller.dispose);
           final referenceKey = GlobalKey();
+          final clipHeld = ValueNotifier<List<bool>>([false, false]);
+          addTearDown(clipHeld.dispose);
+          final meter = find.byKey(
+            ValueKey(
+              compact
+                  ? 'analyzer-compact-levels'
+                  : 'analyzer-fullscreen-levels',
+            ),
+          );
+          Future<void> expectMeterPixels(String reason) async {
+            await tester.pumpAndSettle();
+            final boundary =
+                tester.renderObject<RenderBox>(meter).parent!
+                    as RenderRepaintBoundary;
+            final reference =
+                referenceKey.currentContext!.findRenderObject()!
+                    as RenderRepaintBoundary;
+            await tester.runAsync(() async {
+              final actualImage = await boundary.toImage();
+              final referenceImage = await reference.toImage();
+              try {
+                expect(actualImage.width, referenceImage.width);
+                expect(actualImage.height, referenceImage.height);
+                final actual = await actualImage.toByteData(
+                  format: ui.ImageByteFormat.rawRgba,
+                );
+                final expected = await referenceImage.toByteData(
+                  format: ui.ImageByteFormat.rawRgba,
+                );
+                expect(
+                  actual!.buffer.asUint8List(),
+                  expected!.buffer.asUint8List(),
+                  reason: reason,
+                );
+              } finally {
+                actualImage.dispose();
+                referenceImage.dispose();
+              }
+            });
+          }
+
           var mounted = false;
           for (final range in [60, 100]) {
             await AppSettings.instance.setAnalyzerRange(range);
             for (final peak in [-120.0, -9.9, 0.0]) {
+              // The first overload (at range 60) stays red through every
+              // subsequent frame, including the quiet frames at range 100.
+              clipHeld.value = [range == 100 || peak == 0, false];
               controller.frame = AnalyzerFrame(
                 sampleRate: 48000,
                 spectrum: List.filled(1025, -24),
@@ -73,10 +117,12 @@ void main() {
                                   ? ReferenceCompactLevels(
                                       controller: controller,
                                       color: analyzerColors.first,
+                                      clipHeld: clipHeld,
                                     )
                                   : ReferenceHorizontalLevels(
                                       controller: controller,
                                       color: analyzerColors.first,
+                                      clipHeld: clipHeld,
                                     ),
                             ),
                           ),
@@ -86,44 +132,20 @@ void main() {
                   ),
                 );
               }
-              await tester.pumpAndSettle();
-              final meter = find.byKey(
-                ValueKey(
-                  compact
-                      ? 'analyzer-compact-levels'
-                      : 'analyzer-fullscreen-levels',
-                ),
-              );
-              final boundary =
-                  tester.renderObject<RenderBox>(meter).parent!
-                      as RenderRepaintBoundary;
-              final reference =
-                  referenceKey.currentContext!.findRenderObject()!
-                      as RenderRepaintBoundary;
-              await tester.runAsync(() async {
-                final actualImage = await boundary.toImage();
-                final referenceImage = await reference.toImage();
-                try {
-                  expect(actualImage.width, referenceImage.width);
-                  expect(actualImage.height, referenceImage.height);
-                  final actual = await actualImage.toByteData(
-                    format: ui.ImageByteFormat.rawRgba,
-                  );
-                  final expected = await referenceImage.toByteData(
-                    format: ui.ImageByteFormat.rawRgba,
-                  );
-                  expect(
-                    actual!.buffer.asUint8List(),
-                    expected!.buffer.asUint8List(),
-                    reason: 'range=$range peak=$peak',
-                  );
-                } finally {
-                  actualImage.dispose();
-                  referenceImage.dispose();
-                }
-              });
+              await expectMeterPixels('range=$range peak=$peak');
             }
           }
+          // Reset by clicking the L track while the last frame still clips.
+          // Repainting that same frame must not latch it again.
+          await tester.tap(
+            find
+                .descendant(of: meter, matching: find.byType(AnalyzerLevelBar))
+                .first,
+          );
+          clipHeld.value = [false, false];
+          await expectMeterPixels('reset on clipped frame');
+          controller.notifyListeners();
+          await expectMeterPixels('same frame after reset');
         },
       );
     }

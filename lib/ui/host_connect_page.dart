@@ -1,16 +1,29 @@
+import 'desktop/desktop_popup.dart';
+import 'host_device_choice.dart';
+
 import 'dart:convert';
-import 'dart:io';
+
+import '../platform/runtime_platform.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../device/adi2_controller.dart';
 import '../host/host_client.dart';
 import '../host/host_errors.dart';
-import '../host/host_discovery.dart';
+import '../host/host_discovery.dart'
+    if (dart.library.js_interop) '../host/host_discovery_web.dart';
 import '../host/host_protocol.dart';
 import '../l10n/l10n.dart';
 import 'theme.dart';
+import 'browser_code_pairing.dart';
+
+Future<void> showHostConnect(BuildContext context, Adi2Controller ctrl) =>
+    showDesignPage<void>(
+      context: context,
+      builder: (_) => HostConnectPage(ctrl: ctrl),
+    );
 
 class HostConnectPage extends StatefulWidget {
   const HostConnectPage({super.key, required this.ctrl});
@@ -139,18 +152,81 @@ class _HostConnectPageState extends State<HostConnectPage> {
       !widget.ctrl.usesLocalHost &&
       widget.ctrl.hostId == id;
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(tr('Über Host verbinden'))),
+  Widget _browserPage(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: Text(tr('Browser')),
+      actions: [
+        if (!widget.ctrl.usesLocalHost)
+          HostDeviceChoice(host: widget.ctrl.host),
+      ],
+    ),
     body: ListenableBuilder(
-      listenable: Listenable.merge([_discovery, widget.ctrl]),
+      listenable: widget.ctrl,
       builder: (context, _) => ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          Text(
-            tr(
-              'Host am Computer starten und dort „Client koppeln…“ öffnen.',
+          BrowserCodePairing(
+            onPair: (endpoint, code) async {
+              final credentials = await widget.ctrl.pairHost(
+                endpoint,
+                code,
+                'Browser',
+              );
+              await widget.ctrl.savePairedHost(credentials);
+              await widget.ctrl.connectHost(credentials);
+              if (context.mounted &&
+                  widget.ctrl.host.connected &&
+                  Navigator.canPop(context)) {
+                Navigator.pop(context);
+              }
+            },
+          ),
+          for (final saved in widget.ctrl.pairedHosts)
+            ListTile(
+              title: Text(saved.host.name),
+              onTap: () async {
+                await widget.ctrl.connectHost(saved);
+                if (context.mounted &&
+                    widget.ctrl.host.connected &&
+                    Navigator.canPop(context)) {
+                  Navigator.pop(context);
+                }
+              },
+              trailing: IconButton(
+                icon: const Icon(Icons.link_off),
+                tooltip: tr('Kopplung entfernen'),
+                onPressed: () => widget.ctrl.forgetHost(saved.host.id),
+              ),
             ),
+          if (widget.ctrl.error != null) Text(widget.ctrl.error!),
+        ],
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    if (kIsWeb) return _browserPage(context);
+    return _nativePage(context);
+  }
+
+  Widget _nativePage(BuildContext context) => DesignPageFrame(
+    desktop: usesDesktopPopups,
+    appBar: AppBar(
+      title: Text(tr('Über Host verbinden')),
+      actions: [
+        if (!widget.ctrl.usesLocalHost)
+          HostDeviceChoice(host: widget.ctrl.host),
+      ],
+    ),
+    body: ListenableBuilder(
+      listenable: Listenable.merge([_discovery, widget.ctrl]),
+      builder: (context, _) => DesignSplitList(
+        splitBefore: (widget) => widget is TextField,
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text(
+            tr('Host am Computer starten und dort „Client koppeln…“ öffnen.'),
           ),
           const SizedBox(height: 8),
           Text(

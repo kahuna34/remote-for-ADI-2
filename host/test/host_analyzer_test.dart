@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:adi2_host/host_analyzer.dart';
@@ -40,6 +41,76 @@ void main() {
     await capture.input.close();
   });
 
+  for (final channels in [6, 8]) {
+    for (final version in [1, 2]) {
+      test(
+        '$channels channels: selected pair spectrum plus independent meters, v$version',
+        () async {
+          await analyzer.start(
+            'a',
+            AnalyzerBandResolution.third,
+            send,
+            version: version,
+            sourcePair: 2,
+          );
+          final multi = {
+            'sampleRate': 48000,
+            'channels': channels,
+            'device': 'ADI-2 Pro',
+            'pcm': List<double>.generate(
+              800 * channels,
+              (i) => [.1, .1, .2, .2, .5, .5, .3, .3][i % channels],
+            ),
+          };
+          capture.input.add(multi);
+          expect(errors, isEmpty);
+          expect(frames, hasLength(1));
+          expect(
+            analyzer.analysisCount,
+            1,
+          ); // Extra pairs have no spectral analysis.
+          expect(frames.single['sourcePair'], 2);
+          expect(frames.single['channels'], channels);
+          final selected = decodeHostAnalyzerFrame({
+            ...frames.single,
+            'sampleRate': 48000,
+          });
+          expect(selected.peak.first, closeTo(-6, .2));
+          final pairs = decodeCapturePairMeters(
+            frames.single['pairMeters'],
+            channels,
+            48000,
+            1 / 60,
+          );
+          expect(pairs.keys, channels == 6 ? [0, 1, 2] : [0, 1, 2, 3]);
+          expect(pairs[0]!.peak.first, closeTo(-20, .1));
+          expect(pairs[1]!.peak.first, closeTo(-14, .1));
+          expect(pairs[2]!.peak.first, closeTo(-6, .1));
+          frames.clear();
+          await analyzer.start(
+            'a',
+            AnalyzerBandResolution.third,
+            send,
+            version: version,
+          );
+          capture.input.add(multi);
+          expect(
+            frames.single['sourcePair'],
+            0,
+          ); // Old client request defaults to 1/2.
+          expect(capture.starts, 1);
+          expect(analyzer.analysisCount, 1);
+          frames.clear();
+          now += hostAnalyzerLegacyInterval;
+          capture.input.add(pcm()); // Same-rate six -> two transition.
+          expect(frames.single['channels'], 2);
+          expect(frames.single['sourcePair'], 0);
+          expect(frames.single['pairMeters'], isEmpty);
+        },
+      );
+    }
+  }
+
   test('Capture starts only on demand, DSP shared per resolution, stops at last owner', () async {
     expect(capture.starts, 0);
     await analyzer.start('a', AnalyzerBandResolution.third, send);
@@ -57,7 +128,7 @@ void main() {
       decodeHostAnalyzerFrame(frames.first).bandResolution,
       AnalyzerBandResolution.third,
     );
-    expect(decodeHostAnalyzerFrame(fine.first).bandLevels, hasLength(117));
+    expect(decodeHostAnalyzerFrame(fine.first).bandLevels, hasLength(126));
     await analyzer.start('b', AnalyzerBandResolution.sixth, send);
     expect(analyzer.analysisCount, 3);
     await analyzer.stop('a');
@@ -72,6 +143,55 @@ void main() {
     expect(frames, hasLength(2));
     await analyzer.stop('c');
     expect(capture.stops, 1);
+  });
+
+  test('DC, previous 16 Hz and legacy 25 Hz clients share DSP with compatible counts', () async {
+    for (final r in AnalyzerBandResolution.values) {
+      for (final version in [1, 2]) {
+        final received = <String, Map<String, dynamic>>{};
+        for (final grid in ['dc', '16', '25']) {
+          await analyzer.start(
+            grid,
+            r,
+            (type, data) {
+              if (type == 'analyzer_frame') received[grid] = data;
+            },
+            version: version,
+            bars: true,
+            minFrequency: grid == '25' ? 20 : 16,
+            dcBand: grid == 'dc',
+          );
+        }
+        expect(analyzer.analysisCount, 1);
+        capture.input.add(pcm());
+        expect(received.keys, containsAll(['dc', '16', '25']));
+        for (final entry in received.entries) {
+          final data = entry.value;
+          final field = version == 1 ? 'bands' : 'b';
+          final count =
+              base64Decode(data[field] as String).length ~/
+              (version == 1 ? 2 : 1);
+          expect(
+            count,
+            r.count -
+                (entry.key == 'dc'
+                    ? 0
+                    : entry.key == '16'
+                    ? 1
+                    : 1 + 2 * r.bandsPerOctave ~/ 3),
+          );
+          final decoded = decodeHostAnalyzerFrame({
+            ...data,
+            'sampleRate': 48000,
+          });
+          expect(decoded.bandLevels, hasLength(r.count));
+          if (entry.key != 'dc') expect(decoded.bandLevels[0], analyzerFloor);
+        }
+        for (final grid in ['dc', '16', '25']) {
+          await analyzer.stop(grid);
+        }
+      }
+    }
   });
 
   test(
@@ -241,6 +361,26 @@ void main() {
         unawaited(input.input.close());
         clock.flushMicrotasks();
       });
+    },
+  );
+
+  test(
+    'Round 56: ambiguous capture is preserved for every client and retries',
+    () async {
+      await analyzer.start('a', AnalyzerBandResolution.third, send);
+      await analyzer.start('b', AnalyzerBandResolution.third, send);
+      capture.input.add({'status': 'analyzer_capture_ambiguous'});
+      await Future<void>.delayed(Duration.zero);
+      expect(errors, [
+        'analyzer_capture_ambiguous',
+        'analyzer_capture_ambiguous',
+      ]);
+      expect(frames, isEmpty);
+      expect(capture.stops, 1);
+      await analyzer.start('a', AnalyzerBandResolution.third, send);
+      capture.input.add(pcm());
+      await Future<void>.delayed(Duration.zero);
+      expect(frames, isNotEmpty);
     },
   );
 

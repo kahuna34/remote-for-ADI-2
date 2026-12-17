@@ -24,7 +24,10 @@ class AnalyzerTestHost extends HostClient {
     analyzerAvailable = true;
     analyzerPlatform = 'windows';
   }
-  bool online = true;
+  bool online = true, available = true;
+  @override
+  bool get deviceConnected => connected && available;
+  bool get observed => hasListeners;
   @override
   bool awaitingSilenceTimeout = false;
   final sent = <(String, Map<String, dynamic>)>[];
@@ -56,8 +59,74 @@ class _HostDevice extends Adi2Controller {
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'queued host changes skip superseded hosts before subscribing',
+    () async {
+      final obsolete = AnalyzerTestHost();
+      final current = AnalyzerTestHost();
+      final controller = AnalyzerController();
+      final first = controller.setHostSource(obsolete);
+      final active = controller.setActive(true);
+      final latest = controller.setHostSource(current);
+      // A source that was never installed can be released immediately.
+      obsolete.dispose();
+      await Future.wait([first, active, latest]);
+      expect(obsolete.sent, isEmpty);
+      expect(current.sent.map((call) => call.$1), ['analyzer_start']);
+      expect(current.observed, isTrue);
+      await controller.setActive(false);
+      expect(current.sent.map((call) => call.$1), [
+        'analyzer_start',
+        'analyzer_stop',
+      ]);
+      controller.dispose();
+      await controller.setActive(false); // Drain the disposal barrier.
+      expect(current.observed, isFalse);
+      current.dispose();
+    },
+  );
+
+  test('Round 55: changing device clears analyzer state and restarts the selected route', () async {
+    final host = AnalyzerTestHost();
+    final c = AnalyzerController(host: host);
+    await c.setActive(true);
+    host.analyzerEvents.add(
+      encodeHostAnalyzerFrame(transportFrame(48000, c.bandResolution)),
+    );
+    expect(c.frame, isNotNull);
+    host.deviceChanging = true;
+    host.deviceRevision++;
+    host.changed();
+    await Future<void>.delayed(Duration.zero);
+    expect(c.frame, isNull);
+    expect(c.hasCaptureLayout, isFalse);
+    final starts = host.sent.where((e) => e.$1 == 'analyzer_start').length;
+    host.analyzerEvents.add(
+      encodeHostAnalyzerFrame(transportFrame(48000, c.bandResolution)),
+    );
+    expect(c.frame, isNull);
+    host.deviceChanging = false;
+    host.deviceRevision++;
+    host.changed();
+    await Future<void>.delayed(Duration.zero);
+    expect(host.sent.where((e) => e.$1 == 'analyzer_start').length, starts + 1);
+    host.analyzerEvents.add(
+      encodeHostAnalyzerFrame(transportFrame(48000, c.bandResolution)),
+    );
+    expect(c.frame, isNotNull);
+    host.available = false;
+    host.deviceRevision++;
+    host.changed();
+    await Future<void>.delayed(Duration.zero);
+    expect(c.frame, isNull);
+    expect(host.connected, isTrue);
+    await c.setActive(false);
+    c.dispose();
+    host.dispose();
+  });
+
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'analyzer_ballistics': 'medium'});
     await AppSettings.instance.load();
     binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('adi2/analyzer'),
@@ -165,6 +234,64 @@ void main() {
     },
   );
 
+  for (final platform in ['macos', 'windows', 'linux']) {
+    for (final version in [1, 2]) {
+      testWidgets(
+        '$platform v$version: actual host capture channels reach the device controller',
+        (tester) async {
+          final host = AnalyzerTestHost()
+            ..analyzerPlatform = platform
+            ..analyzerVersion = version;
+          final device = Adi2Controller();
+          final c = AnalyzerController(host: host)
+            ..bindDeviceController(device);
+          await c.setActive(true);
+          expect(device.usbMultichannel, isNull);
+          for (final channels in <int?>[6, 8, 2, null]) {
+            final source = transportFrame(48000, c.bandResolution);
+            if (version == 2) {
+              host.analyzerEvents.add({
+                'type': 'analyzer_metadata',
+                'v': 2,
+                'sampleRate': 48000,
+                'device': 'ADI-2 Pro',
+                'channels': ?channels,
+              });
+            }
+            host.analyzerEvents.add({
+              'type': 'analyzer_frame',
+              ...(version == 2
+                  ? encodeHostAnalyzerFrameV2(source, bars: true)
+                  : encodeHostAnalyzerFrame(source)),
+              if (version == 1) ...{
+                'device': 'ADI-2 Pro',
+                'channels': ?channels,
+              },
+            });
+            await tester.pump(const Duration(milliseconds: 25));
+            expect(c.captureChannels, channels ?? 2);
+            expect(
+              device.usbMultichannel,
+              channels == null ? isNull : channels > 2,
+            );
+          }
+          host.analyzerEvents.add({
+            'type': 'analyzer_error',
+            'code': 'analyzer_no_input',
+          });
+          await tester.pump();
+          expect(device.usbMultichannel, isNull);
+          await c.setActive(false);
+          c.dispose();
+          await c.setActive(false);
+          device.dispose();
+          host.dispose();
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  }
+
   testWidgets(
     'Linux host ignores saved calibration on arrival and settings changes',
     (tester) async {
@@ -229,7 +356,13 @@ void main() {
       await c.setBandResolution(AnalyzerBandResolution.twelfth);
       await tester.pump();
       expect(host.sent.last.$1, 'analyzer_start');
-      expect(host.sent.last.$2, {'bandResolution': 12});
+      // Multichannel capture still defaults to USB 1/2.
+      expect(host.sent.last.$2, {
+        'sourcePair': 0,
+        'bandResolution': 12,
+        'dcBand': true,
+        'minHz': 16,
+      });
       await expectLater(
         c.measureCalibration(useTestTone: true),
         throwsA(anything),
@@ -252,7 +385,10 @@ void main() {
       final c = AnalyzerController(host: host);
       await c.setActive(true);
       expect(host.sent.single.$2, {
+        'sourcePair': 0,
         'bandResolution': c.bandResolution.bandsPerOctave,
+        'dcBand': true,
+        'minHz': 16,
         'analyzerVersion': 2,
         'bars': c.bars,
       });
@@ -393,7 +529,12 @@ void main() {
       host.setReconnecting(false);
       await tester.pump();
       expect(host.sent.last.$1, 'analyzer_start');
-      expect(host.sent.last.$2, {'bandResolution': 12});
+      expect(host.sent.last.$2, {
+        'sourcePair': 0,
+        'bandResolution': 12,
+        'dcBand': true,
+        'minHz': 16,
+      });
       expect(c.frame, same(previous));
       frame();
       expect(c.status, AnalyzerStatus.running);

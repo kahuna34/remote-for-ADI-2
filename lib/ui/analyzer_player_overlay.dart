@@ -9,6 +9,7 @@ import '../host/host_client.dart';
 import '../l10n/l10n.dart';
 import '../media/now_playing.dart';
 import '../media/player_source.dart';
+import '../protocol/adi2_codec.dart';
 import '../protocol/adi2_params.dart';
 import 'theme.dart';
 
@@ -129,12 +130,16 @@ class _AnalyzerPlayerOverlayState extends State<AnalyzerPlayerOverlay>
   String? _sourceHint() {
     final ctrl = widget.deviceController;
     if (ctrl == null || ctrl.variant == null) return null;
-    final address = activeAnalyzerOutput(ctrl);
+    final active = activeAnalyzerOutput(ctrl);
+    final address = active != null && ctrl.outputSourceFollowsLine(active)
+        ? Adi2Addr.line
+        : active;
     final source = address == null ? null : ctrl.value(address, OutIdx.source);
     if (source == null || source == 0) return tr('USB-Quelle nicht bestätigt');
+    final label = ctrl.outputSourceDefinition.options!.elementAtOrNull(source);
     final usb = ctrl.variant!.isDac
         ? source >= 3 && source <= 5
-        : source == 4 || source == 5;
+        : label == 'USB 1/2' || label == 'USB 3/4';
     return usb ? null : tr('Quelle ist nicht USB');
   }
 

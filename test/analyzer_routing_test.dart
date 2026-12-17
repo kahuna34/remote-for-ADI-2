@@ -68,6 +68,33 @@ void main() {
     return r;
   }
 
+  for (final variant in Adi2Variant.values.where((v) => v.hasInput)) {
+    test(
+      'Round 44 ${variant.name}: old Phones selection falls back without writing',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          'analyzer_loopback_output': Adi2Addr.ph12,
+          'analyzer_loopback_tap': 2,
+          'analyzer_loopback_confirmed': true,
+        });
+        await settings.load();
+        final c = await device(variant);
+        c.active(2); // Fallback must be Line, even when Phones 3/4 is selected.
+        final r = AnalyzerRouting(c);
+        addTearDown(r.dispose);
+        expect(r.address, Adi2Addr.line);
+        expect(analyzerOutputAddresses(c), [Adi2Addr.line, Adi2Addr.ph34]);
+        await r.configure(output: Adi2Addr.ph12, tap: 3);
+        expect(c.writes, isEmpty);
+        expect(settings.analyzerLoopbackTap, 2);
+        c.notifyListeners();
+        r.setActive(true);
+        await settle();
+        expect(c.writes, isEmpty);
+      },
+    );
+  }
+
   test(
     'creation, showing and unrelated settings leave existing routing alone',
     () async {
@@ -83,25 +110,28 @@ void main() {
     },
   );
 
-  test('status/value storm and stale readbacks cause at most one write per transition', () async {
-    final c = await device();
-    await routing(c);
-    c.echo = false;
-    c.active(2);
-    for (var i = 0; i < 15; i++) {
-      c.actual[Adi2Addr.ph34 << 8 | OutIdx.volume] = -i;
+  test(
+    'output transitions, status storms and stale readbacks never write',
+    () async {
+      final c = await device();
+      await routing(c);
+      c.echo = false;
       c.active(2);
-    }
-    await settle();
-    expect(c.writes, [(Adi2Addr.ph34, OutIdx.loopback, 2)]);
-    // Late old device values must never start a reconciliation loop.
-    for (var i = 0; i < 15; i++) {
-      c.actual[Adi2Addr.ph34 << 8 | OutIdx.loopback] = 0;
-      c.active(2);
-    }
-    await settle();
-    expect(c.writes.length, 1);
-  });
+      for (var i = 0; i < 15; i++) {
+        c.actual[Adi2Addr.ph34 << 8 | OutIdx.volume] = -i;
+        c.active(2);
+      }
+      await settle();
+      expect(c.writes, isEmpty);
+      // Late old device values must never start a reconciliation loop.
+      for (var i = 0; i < 15; i++) {
+        c.actual[Adi2Addr.ph34 << 8 | OutIdx.loopback] = 0;
+        c.active(2);
+      }
+      await settle();
+      expect(c.writes, isEmpty);
+    },
+  );
 
   test('Pro Phones 1/2 has no loopback and falls back to Line', () async {
     final c = await device();
@@ -115,43 +145,43 @@ void main() {
     expect(c.writes, isEmpty);
   });
 
-  test('one second debounce coalesces rapid output changes', () async {
-    final c = await device();
-    await routing(c);
-    c.active(2);
-    await Future<void>.delayed(const Duration(milliseconds: 500));
-    expect(c.writes, isEmpty);
-    c.active(0);
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    c.active(2);
-    await Future<void>.delayed(const Duration(milliseconds: 600));
-    expect(c.writes, isEmpty);
-    await settle();
-    expect(c.writes, [(Adi2Addr.ph34, OutIdx.loopback, 2)]);
-  });
+  test(
+    'rapid output changes remain read-only beyond the former debounce',
+    () async {
+      final c = await device();
+      await routing(c);
+      c.active(2);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(c.writes, isEmpty);
+      c.active(0);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      c.active(2);
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      expect(c.writes, isEmpty);
+      await settle();
+      expect(c.writes, isEmpty);
+    },
+  );
 
   test(
-    'confirmed values gate writes even when optimistic values disagree',
+    'output changes do not reconcile optimistic and confirmed routes',
     () async {
       final c = await device();
       await routing(c);
       c.echo = false;
-      // UI says 2, device still says 0: the actual transition must write.
+      // UI says 2, device still says 0: selection must not reconcile either value.
       c.set(Adi2Addr.ph34, OutIdx.loopback, 2);
       c.writes.clear();
       c.active(2);
       await settle();
-      expect(c.writes, [(Adi2Addr.ph34, OutIdx.loopback, 2)]);
+      expect(c.writes, isEmpty);
       // Device already has the desired route, UI says 0: no redundant command.
       c.actual[Adi2Addr.line << 8 | OutIdx.loopback] = 2;
       c.set(Adi2Addr.line, OutIdx.loopback, 0);
       c.writes.clear();
       c.active(0);
       await settle();
-      expect(c.writes, [
-        (Adi2Addr.ph34, OutIdx.loopback, 0),
-        (Adi2Addr.line, OutIdx.loopback, 2),
-      ]);
+      expect(c.writes, isEmpty);
     },
   );
 
@@ -165,7 +195,7 @@ void main() {
   });
 
   test(
-    'self-test cancels pending writes and restoration is never fought',
+    'self-test blocks explicit writes and restoration never triggers routing',
     () async {
       final c = await device();
       final r = await routing(c);
@@ -182,35 +212,29 @@ void main() {
       c.notifyListeners();
       await settle();
       expect(c.writes, isEmpty);
-      // Only a fresh, real output switch after restoration may route again.
+      // Even a fresh output switch after restoration must preserve routing.
       c.active(2);
       await settle();
-      expect(c.writes, [
-        (Adi2Addr.line, OutIdx.loopback, 0),
-        (Adi2Addr.ph34, OutIdx.loopback, 2),
-      ]);
+      expect(c.writes, isEmpty);
     },
   );
 
-  test(
-    'hidden/background router cancels and never catches up on show',
-    () async {
-      final c = await device();
-      final r = await routing(c);
-      c.active(2);
-      r.setActive(false);
-      c.active(0);
-      await settle();
-      expect(c.writes, isEmpty);
-      r.setActive(true);
-      c.notifyListeners();
-      await settle();
-      expect(c.writes, isEmpty);
-      c.active(2);
-      await settle();
-      expect(c.writes, [(Adi2Addr.ph34, OutIdx.loopback, 2)]);
-    },
-  );
+  test('hidden and visible routers never write on output selection', () async {
+    final c = await device();
+    final r = await routing(c);
+    c.active(2);
+    r.setActive(false);
+    c.active(0);
+    await settle();
+    expect(c.writes, isEmpty);
+    r.setActive(true);
+    c.notifyListeners();
+    await settle();
+    expect(c.writes, isEmpty);
+    c.active(2);
+    await settle();
+    expect(c.writes, isEmpty);
+  });
 
   test(
     'manual source changes once on user action and never follows status',
@@ -288,24 +312,21 @@ void main() {
     expect(c.writes, isEmpty);
   });
 
-  test(
-    'Pro follows selected output without interpreting DAC status bits',
-    () async {
-      final c = await device(Adi2Variant.pro);
-      c.selectedOutput = Adi2Addr.line;
-      await routing(c);
-      c.status = Adi2Status([2]);
-      c.notifyListeners();
-      await settle();
-      expect(c.writes, isEmpty);
-      c.selectedOutput = Adi2Addr.ph34;
-      await settle();
-      expect(c.writes, [(Adi2Addr.ph34, OutIdx.loopback, 2)]);
-    },
-  );
+  test('Pro selected output identifies an explicit target without automatic writes', () async {
+    final c = await device(Adi2Variant.pro);
+    c.selectedOutput = Adi2Addr.line;
+    await routing(c);
+    c.status = Adi2Status([2]);
+    c.notifyListeners();
+    await settle();
+    expect(c.writes, isEmpty);
+    c.selectedOutput = Adi2Addr.ph34;
+    await settle();
+    expect(c.writes, isEmpty);
+  });
 
   test(
-    'disconnect, reconnect and dispose never replay a pending transition',
+    'disconnect, reconnect and dispose never route on transitions',
     () async {
       final c = await device();
       final r = await routing(c);
@@ -339,6 +360,8 @@ void main() {
       expect(settings.analyzerLoopbackConfirmed, isTrue);
       c.active(0);
       await settle();
+      expect(c.writes, isEmpty);
+      await r.configure(output: 0, tap: 2);
       expect(c.writes, [(Adi2Addr.line, OutIdx.loopback, 2)]);
     },
   );
@@ -358,6 +381,11 @@ void main() {
       expect(c.writes, isEmpty);
       c.active(2);
       await settle();
+      expect(c.writes, isEmpty);
+      expect(c.value(Adi2Addr.line, OutIdx.loopback), 3);
+      expect(c.value(Adi2Addr.ph34, OutIdx.loopback), 0);
+      // Moving the adopted route now requires an explicit analyzer choice.
+      await r.configure(output: 0, tap: 3);
       expect(c.writes, [
         (Adi2Addr.line, OutIdx.loopback, 0),
         (Adi2Addr.ph34, OutIdx.loopback, 3),

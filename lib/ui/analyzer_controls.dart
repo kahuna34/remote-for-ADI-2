@@ -1,3 +1,5 @@
+import 'desktop/desktop_popup.dart';
+
 import 'dart:math' as math;
 import 'dart:async';
 
@@ -16,10 +18,11 @@ import 'loopback_feedback.dart';
 import '../l10n/l10n.dart';
 import '../protocol/adi2_params.dart';
 import '../protocol/adi2_codec.dart';
+import '../protocol/usb_record_channels.dart';
 import 'outputs_page.dart';
 import 'responsive_layout.dart';
-import 'test_signals_page.dart';
-import 'theme.dart' show ts;
+import 'theme.dart' show Palette, ts, dts;
+import 'desktop/desktop_widgets.dart';
 import '../eq/eq_model.dart';
 
 /// Each tool supplies its own optional toolbar controls.
@@ -39,6 +42,7 @@ extension AnalyzerToolPresentation on AnalyzerView {
         key: const ValueKey('analyzer-spectrum-mode'),
         values: const [false, true],
         value: controller.bars,
+        highlightSelection: true,
         label: (bars) => tr(bars ? 'Balken' : 'Linien'),
         onSelected: controller.setBars,
       ),
@@ -51,22 +55,20 @@ extension AnalyzerToolPresentation on AnalyzerView {
         title: Text(tr('Darstellung')),
         trailing: viewControls(controller).single,
       ),
-      const AnalyzerBandSetting(),
-      SwitchListTile(
-        title: Text(tr('Peak hold')),
+      _AnalyzerSettingsSwitch(
+        title: tr('Peak hold'),
         value: controller.peakHold,
         onChanged: controller.setPeakHold,
       ),
+      AnalyzerResolutionSetting(controller: controller),
       AnalyzerBallisticsSetting(controller: controller),
       const AnalyzerPeakHoldSetting(),
+      const AnalyzerClipHoldSetting(),
+      ClipResetButton(controller: controller),
     ],
   };
 
-  List<WidgetBuilder> get toolbarOptions => switch (this) {
-    AnalyzerView.spectrum => [
-      (context) => const AnalyzerBandSetting(inline: true),
-    ],
-  };
+  List<WidgetBuilder> get toolbarOptions => const [];
 }
 
 const analyzerColors = [
@@ -104,10 +106,18 @@ Color analyzerColor(Adi2Controller? ctrl) {
   return analyzerColors[index.clamp(0, 5)];
 }
 
+/// Farbe der Peak-Hold-Marken im Spektrum.
+Color analyzerPeakColor(Color base) {
+  final setting = AppSettings.instance.analyzerPeakColor;
+  return setting < 0
+      ? Color.lerp(base, Colors.white, 0.55)!
+      : analyzerColors[setting.clamp(0, 5)];
+}
+
 List<OutputInfo> analyzerOutputs(Adi2Controller? ctrl) => ctrl?.variant == null
     ? []
     : outputsFor(ctrl!.variant!)
-          .where((o) => ctrl.value(o.address, OutIdx.loopback) != null)
+          .where((o) => loopbackOutputs(ctrl).contains(o.address))
           .toList();
 
 OutputInfo? analyzerLoopbackSource(Adi2Controller? ctrl) {
@@ -148,6 +158,10 @@ class _AnalyzerSettingField extends StatelessWidget {
       final stacked =
           constraints.maxWidth < 420 ||
           MediaQuery.textScalerOf(context).scale(14) > 21;
+      final desktop = _AnalyzerDesktopSettings.maybeOf(context);
+      // Höhe einer Desktop-Knopfzeile (32 px Mindesthöhe plus Dichte).
+      final rowHeight =
+          32 + Theme.of(context).visualDensity.baseSizeAdjustment.dy;
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         child: stacked
@@ -158,18 +172,30 @@ class _AnalyzerSettingField extends StatelessWidget {
                   SizedBox(width: double.infinity, child: trailing),
                 ],
               )
-            : trailing is AnalyzerChoices
+            : trailing is AnalyzerChoices || desktop
             // Knöpfe beginnen direkt nach einer schmalen Beschriftungsspalte
             // und nutzen die ganze restliche Breite; zu viele brechen um.
+            // Die Beschriftung steht mittig zur ersten Knopfzeile.
             ? Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   SizedBox(
                     width: math.min(170, constraints.maxWidth * 0.3),
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: title,
-                    ),
+                    child: desktop
+                        ? ConstrainedBox(
+                            constraints: BoxConstraints(minHeight: rowHeight),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: DefaultTextStyle.merge(
+                                style: dts(13),
+                                child: title,
+                              ),
+                            ),
+                          )
+                        : Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: title,
+                          ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -201,34 +227,60 @@ class AnalyzerChoices<T> extends StatelessWidget {
     required this.label,
     required this.onSelected,
     this.color,
+    this.highlightSelection = false,
   });
   final List<T> values;
   final T value;
   final String Function(T) label;
   final ValueChanged<T>? onSelected;
   final Color? Function(T)? color;
+  final bool highlightSelection;
 
   @override
-  Widget build(BuildContext context) => Wrap(
-    spacing: 6,
-    runSpacing: 4,
-    alignment: WrapAlignment.start,
-    children: [
-      for (final option in values)
-        ChoiceChip(
-          key: ValueKey((key, option)),
-          label: Text(label(option)),
-          avatar: color?.call(option) == null
-              ? null
-              : CircleAvatar(backgroundColor: color!(option), radius: 8),
-          selected: option == value,
-          showCheckmark: false,
-          visualDensity: VisualDensity.compact,
-          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          onSelected: onSelected == null ? null : (_) => onSelected!(option),
-        ),
-    ],
-  );
+  Widget build(BuildContext context) {
+    if (_AnalyzerDesktopSettings.maybeOf(context) && !highlightSelection) {
+      return DesktopSelection<T>(
+        value: value,
+        items: [
+          for (final option in values) DesktopChoiceItem(option, label(option)),
+        ],
+        onChanged: onSelected,
+      );
+    }
+    return Wrap(
+      spacing: 6,
+      runSpacing: 4,
+      alignment: WrapAlignment.start,
+      children: [
+        for (final option in values)
+          designChoiceChip(
+            key: ValueKey((key, option)),
+            label: Text(label(option)),
+            avatar: color?.call(option) == null
+                ? null
+                : CircleAvatar(backgroundColor: color!(option), radius: 8),
+            selected: option == value,
+            selectedColor: highlightSelection ? Palette.surf2 : null,
+            backgroundColor: highlightSelection ? Palette.bg : null,
+            side: highlightSelection
+                ? BorderSide(
+                    color: option == value ? Palette.amber : Palette.line,
+                  )
+                : null,
+            labelStyle: highlightSelection
+                ? (usesDesktopPopups ? dts : ts)(
+                    12,
+                    color: option == value ? Palette.amber : Palette.muted,
+                  )
+                : null,
+            showCheckmark: false,
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onSelected: onSelected == null ? null : (_) => onSelected!(option),
+          ),
+      ],
+    );
+  }
 }
 
 class _AnalyzerHeaderField extends StatelessWidget {
@@ -264,8 +316,11 @@ class AnalyzerBallisticsSetting extends StatelessWidget {
   final bool inline;
   @override
   Widget build(BuildContext context) {
-    String label(AnalyzerBallistics b) =>
-        tr(['schnell', 'mittel', 'langsam'][b.index]);
+    String label(AnalyzerBallistics b) => switch (b) {
+      AnalyzerBallistics.fast => tr('schnell'),
+      AnalyzerBallistics.medium => tr('mittel'),
+      AnalyzerBallistics.slow => tr('langsam'),
+    };
     if (inline) {
       return _AnalyzerHeaderField(
         title: tr('Ballistik'),
@@ -324,20 +379,121 @@ class AnalyzerPeakHoldSetting extends StatelessWidget {
   );
 }
 
+class AnalyzerClipHoldSetting extends StatelessWidget {
+  const AnalyzerClipHoldSetting({super.key});
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: AppSettings.instance,
+    builder: (context, _) => _AnalyzerSettingField(
+      title: Row(
+        children: [
+          Flexible(child: Text(tr('Clip-Haltezeit'))),
+          const SizedBox(width: 4),
+          Tooltip(
+            key: const ValueKey('analyzer-clip-hold-info'),
+            message: tr(
+              'Clip-Anzeigen bleiben nach einer Übersteuerung bis zum Reset oder für die gewählte Haltezeit rot. Ein Klick auf eine Clip-Anzeige setzt sie zurück.',
+            ),
+            triggerMode: TooltipTriggerMode.tap,
+            child: const Icon(
+              Icons.info_outline,
+              size: 16,
+              color: Palette.muted,
+            ),
+          ),
+        ],
+      ),
+      trailing: AnalyzerChoices<int>(
+        key: const ValueKey('analyzer-clip-hold-seconds'),
+        values: AppSettings.analyzerClipHoldOptions,
+        value: AppSettings.instance.analyzerClipHoldSeconds,
+        label: (seconds) => seconds == 0
+            ? tr('bis Reset')
+            : trf('{seconds} s', {'seconds': seconds}),
+        onSelected: AppSettings.instance.setAnalyzerClipHoldSeconds,
+      ),
+    ),
+  );
+}
+
+class ClipResetButton extends StatelessWidget {
+  const ClipResetButton({
+    super.key,
+    required this.controller,
+    this.buttonKey = const ValueKey('analyzer-clip-reset-all'),
+  });
+  final AnalyzerController controller;
+  final Key buttonKey;
+  @override
+  Widget build(BuildContext context) => TextButton(
+    key: buttonKey,
+    onPressed: () => controller.clips.reset(),
+    style: TextButton.styleFrom(
+      minimumSize: const Size(0, 28),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+    child: Text(
+      tr('Clip zurücksetzen'),
+      style: (usesDesktopPopups ? dts : ts)(11),
+    ),
+  );
+}
+
 class AnalyzerColorSetting extends StatelessWidget {
   const AnalyzerColorSetting({super.key});
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: AppSettings.instance,
+    builder: (context, _) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _AnalyzerSettingField(
+          title: Text(tr('Analyzer-Farbe')),
+          trailing: AnalyzerChoices<int>(
+            key: const ValueKey('analyzer-color'),
+            values: const [-1, 0, 1, 2, 3, 4, 5],
+            value: AppSettings.instance.analyzerColor,
+            label: (i) => analyzerColorNames[i + 1],
+            color: (i) => i < 0 ? null : analyzerColors[i],
+            onSelected: AppSettings.instance.setAnalyzerColor,
+          ),
+        ),
+        _AnalyzerSettingField(
+          title: Text(tr('Peak-Hold-Farbe')),
+          trailing: AnalyzerChoices<int>(
+            key: const ValueKey('analyzer-peak-color'),
+            values: const [-1, 0, 1, 2, 3, 4, 5],
+            value: AppSettings.instance.analyzerPeakColor,
+            label: (i) => i < 0 ? tr('Automatisch') : analyzerColorNames[i + 1],
+            color: (i) => i < 0 ? null : analyzerColors[i],
+            onSelected: AppSettings.instance.setAnalyzerPeakColor,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Auflösung des Spektrums: 1/3 oder 1/6 Oktave.
+class AnalyzerResolutionSetting extends StatelessWidget {
+  const AnalyzerResolutionSetting({super.key, required this.controller});
+  final AnalyzerController controller;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: AppSettings.instance,
     builder: (context, _) => _AnalyzerSettingField(
-      title: Text(tr('Analyzer-Farbe')),
-      trailing: AnalyzerChoices<int>(
-        key: const ValueKey('analyzer-color'),
-        values: const [-1, 0, 1, 2, 3, 4, 5],
-        value: AppSettings.instance.analyzerColor,
-        label: (i) => analyzerColorNames[i + 1],
-        color: (i) => i < 0 ? null : analyzerColors[i],
-        onSelected: AppSettings.instance.setAnalyzerColor,
+      title: Text(tr('Auflösung')),
+      trailing: AnalyzerChoices<AnalyzerBandResolution>(
+        key: const ValueKey('analyzer-resolution'),
+        values: const [
+          AnalyzerBandResolution.third,
+          AnalyzerBandResolution.sixth,
+        ],
+        value: AppSettings.instance.analyzerBandResolution,
+        label: (r) => trf('1/{n} Oktave', {'n': r.bandsPerOctave}),
+        onSelected: controller.setBandResolution,
       ),
     ),
   );
@@ -409,7 +565,7 @@ class _AnalyzerLoopbackControlsState extends State<AnalyzerLoopbackControls> {
       if (tap != 0 &&
           ctrl.variant?.hasInput == true &&
           !AppSettings.instance.analyzerLoopbackConfirmed) {
-        final accepted = await showDialog<bool>(
+        final accepted = await showDesktopDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
             title: Text(tr('Loopback zu USB')),
@@ -462,6 +618,9 @@ class _AnalyzerLoopbackControlsState extends State<AnalyzerLoopbackControls> {
       final outputValue =
           outputs.any((o) => o.address == settings.analyzerLoopbackOutput)
           ? settings.analyzerLoopbackOutput
+          : ctrl?.variant?.hasInput == true &&
+                settings.analyzerLoopbackOutput == Adi2Addr.ph12
+          ? Adi2Addr.line
           : 0;
       final enabled =
           (ctrl?.state == ConnState.connected || ctrl?.offline == true) &&
@@ -533,10 +692,18 @@ class _AnalyzerLoopbackControlsState extends State<AnalyzerLoopbackControls> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Flexible(child: Text(tr('Loopback-Quelle'))),
+                const SizedBox(width: 4),
                 IconButton(
                   key: const ValueKey('analyzer-loopback-info'),
                   tooltip: tr('Info'),
                   visualDensity: VisualDensity.compact,
+                  // Desktop: nicht höher als die Knopfzeile daneben.
+                  constraints: _AnalyzerDesktopSettings.maybeOf(context)
+                      ? const BoxConstraints.tightFor(width: 28, height: 24)
+                      : null,
+                  padding: _AnalyzerDesktopSettings.maybeOf(context)
+                      ? EdgeInsets.zero
+                      : null,
                   icon: const Icon(Icons.info_outline, size: 20),
                   onPressed: () => _showLoopbackInfo(context),
                 ),
@@ -560,162 +727,328 @@ class _AnalyzerLoopbackControlsState extends State<AnalyzerLoopbackControls> {
 }
 
 /// Erklärt, warum ein Wechsel des Ausgangs den Loopback umlegen kann.
-Future<void> _showLoopbackInfo(BuildContext context) =>
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            key: const ValueKey('analyzer-loopback-info-sheet'),
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(tr('Loopback-Quelle'), style: ts(20, weight: 600)),
-              const SizedBox(height: 12),
-              for (final text in [
-                tr(
-                  'Der Analyzer misst das Signal, das per Loopback auf USB 1/2 liegt.',
-                ),
-                tr(
-                  'Ausgang „Automatisch“: Der Analyzer folgt dem in der Hauptansicht gewählten Ausgang. Beim Wechsel legt die App dessen Loopback auf USB 1/2; der bisher gemessene Ausgang gibt USB 1/2 ab.',
-                ),
-                tr(
-                  'Fester Ausgang: Der Analyzer misst immer diesen Ausgang; ein Wechsel in der Hauptansicht ändert den Loopback nicht.',
-                ),
-                tr(
-                  'pre FX / post FX / post −6 dB: Abgriff vor oder nach EQ und Effekten, −6 dB mit Reserve.',
-                ),
-                tr(
-                  'ADI-2 DAC: ein gemeinsamer Loopback für alle Ausgänge, daher kein Umlegen.',
-                ),
-              ])
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Text(text, style: ts(15)),
-                ),
-            ],
+Future<void> _showLoopbackInfo(BuildContext context) => showDesktopPopup<void>(
+  context: context,
+  isScrollControlled: true,
+  builder: (context) => SafeArea(
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        key: const ValueKey('analyzer-loopback-info-sheet'),
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            tr('Loopback-Quelle'),
+            style: (usesDesktopPopups ? dts : ts)(20, weight: 600),
           ),
-        ),
+          const SizedBox(height: 12),
+          for (final text in [
+            tr(
+              'Der Analyzer misst das Signal, das per Loopback auf USB 1/2 liegt.',
+            ),
+            tr(
+              'Ausgang „Automatisch“ verwendet den in der Hauptansicht gewählten Ausgang nur beim Ändern der Analyzer-Quelle. Ausgangswechsel und Rückmeldungen ändern den Loopback nie.',
+            ),
+            tr(
+              'Fester Ausgang: Der Analyzer misst immer diesen Ausgang; ein Wechsel in der Hauptansicht ändert den Loopback nicht.',
+            ),
+            tr(
+              'pre FX / post FX / post −6 dB: Abgriff vor oder nach EQ und Effekten, −6 dB mit Reserve.',
+            ),
+            tr(
+              'ADI-2 DAC: ein gemeinsamer Loopback für alle Ausgänge, daher kein Umlegen.',
+            ),
+          ])
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(text, style: (usesDesktopPopups ? dts : ts)(15)),
+            ),
+        ],
       ),
-    );
+    ),
+  ),
+);
 
+/// Desktop uses an anchored, dismissible dialog; mobile keeps its sheet.
 Future<void> showAnalyzerSettings(
   BuildContext context,
   AnalyzerController controller,
   Adi2Controller? ctrl, {
   bool loopbackOnly = false,
   AnalyzerRouting? routing,
-}) => showModalBottomSheet<void>(
-  context: context,
-  isScrollControlled: true,
-  builder: (context) => SafeArea(
-    child: SingleChildScrollView(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    tr(
-                      loopbackOnly
-                          ? 'Loopback zu USB'
-                          : 'Analyzer-Einstellungen',
-                    ),
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.close),
-                  tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-                  onPressed: () => Navigator.pop(context),
-                ),
-              ],
-            ),
-            if (!loopbackOnly) ...[
-              TestSignalsTile(ctrl: ctrl),
-              ListenableBuilder(
-                listenable: controller,
-                builder: (context, _) => Column(
-                  children: [
-                    _AnalyzerSettingField(
-                      title: Text(tr('Werkzeug')),
-                      trailing: AnalyzerChoices<AnalyzerView>(
-                        key: const ValueKey('analyzer-tool'),
-                        values: AnalyzerView.values,
-                        value: controller.view,
-                        label: (tool) => tool.title,
-                        onSelected: controller.setView,
+  Rect? desktopAnchor,
+}) {
+  Widget content(bool desktop) => _AnalyzerSettingsContent(
+    controller: controller,
+    ctrl: ctrl,
+    routing: routing,
+    loopbackOnly: loopbackOnly,
+    desktop: desktop,
+  );
+  if (usesDesktopPopups) {
+    return showDesktopPopup<void>(
+      context: context,
+      anchor: desktopAnchor,
+      width: 1120,
+      builder: (context) => _AnalyzerDesktopSettings(
+        child: ListenableBuilder(
+          listenable: Listenable.merge([controller, AppSettings.instance]),
+          builder: (context, _) => Column(
+            key: const ValueKey('desktop-analyzer-settings-popover'),
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                tr(loopbackOnly ? 'Loopback zu USB' : 'Analyzer-Einstellungen'),
+                style: dts(16, weight: 600),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (!loopbackOnly) ...[
+                    Expanded(
+                      child: DesktopSettingsGroup(
+                        title: tr('Spektrum'),
+                        children: [
+                          AnalyzerCaptureSource(
+                            controller: controller,
+                            ctrl: ctrl,
+                            desktop: true,
+                          ),
+                          ...controller.view.settingsOptions(controller),
+                          const AnalyzerRangeSetting(),
+                          if (!controller.viaHost &&
+                              ctrl?.viaHost != true &&
+                              defaultTargetPlatform != TargetPlatform.linux)
+                            TextButton(
+                              onPressed: () => showDesktopDialog<void>(
+                                context: context,
+                                builder: (_) => DesktopDialogBody(
+                                  title: Text(tr('Pegelkalibrierung')),
+                                  child: SingleChildScrollView(
+                                    child: AnalyzerCalibrationSetting(
+                                      controller: controller,
+                                      deviceController: ctrl,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              child: Text(tr('Pegelkalibrierung')),
+                            ),
+                        ],
                       ),
                     ),
-                    ...controller.view.settingsOptions(controller),
+                    const SizedBox(width: 20),
                   ],
-                ),
-              ),
-              ListenableBuilder(
-                listenable: AppSettings.instance,
-                builder: (context, _) => _AnalyzerSettingField(
-                  title: Text(tr('Anzeige im Hauptfenster')),
-                  trailing: AnalyzerChoices<AnalyzerMainView>(
-                    key: const ValueKey('analyzer-main-view-setting'),
-                    values: isTablet(context)
-                        ? AnalyzerMainView.values
-                        : const [
-                            AnalyzerMainView.spectrum,
-                            AnalyzerMainView.levels,
-                          ],
-                    value:
-                        !isTablet(context) &&
-                            AppSettings.instance.analyzerMainView ==
-                                AnalyzerMainView.both
-                        ? AnalyzerMainView.spectrum
-                        : AppSettings.instance.analyzerMainView,
-                    label: (value) => tr(switch (value) {
-                      AnalyzerMainView.spectrum => 'Spektrum',
-                      AnalyzerMainView.levels => 'Pegel (Peak/RMS)',
-                      AnalyzerMainView.both => 'Beides',
-                    }),
-                    onSelected: AppSettings.instance.setAnalyzerMainView,
+                  Expanded(
+                    child: DesktopSettingsGroup(
+                      title: tr('Loopback zu USB'),
+                      children: [
+                        if (!loopbackOnly) const AnalyzerColorSetting(),
+                        AnalyzerLoopbackControls(ctrl: ctrl, routing: routing),
+                        const Padding(
+                          padding: EdgeInsets.all(16),
+                          child: AnalyzerComparisonInfo(),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
+                ],
               ),
-              ListenableBuilder(
-                listenable: AppSettings.instance,
-                builder: (context, _) => SwitchListTile(
-                  key: const ValueKey('analyzer-player-setting'),
-                  title: Text(tr('Player beim Antippen des Graphen')),
-                  value: AppSettings.instance.analyzerPlayerOnTap,
-                  onChanged: AppSettings.instance.setAnalyzerPlayerOnTap,
-                ),
-              ),
-              const AnalyzerColorSetting(),
-              const AnalyzerRangeSetting(),
             ],
-            AnalyzerLoopbackControls(ctrl: ctrl, routing: routing),
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: AnalyzerComparisonInfo(),
-            ),
-            // Selten gebraucht: ganz unten. Braucht den Testton per USB vom
-            // Smartphone; über den Host gibt es sie nicht, also auch nicht hier.
-            // Linux nimmt bitgenau auf (Quelle fest auf 100 %), keine Kalibrierung nötig.
-            if (!loopbackOnly &&
-                !controller.viaHost &&
-                ctrl?.viaHost != true &&
-                defaultTargetPlatform != TargetPlatform.linux)
-              AnalyzerCalibrationSetting(
-                controller: controller,
-                deviceController: ctrl,
-              ),
-          ],
+          ),
+        ),
+      ),
+    );
+  }
+  return showDesktopPopup<void>(
+    context: context,
+    isScrollControlled: true,
+    builder: (context) => SafeArea(
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: content(false),
         ),
       ),
     ),
-  ),
-);
+  );
+}
+
+class _AnalyzerDesktopSettings extends InheritedWidget {
+  const _AnalyzerDesktopSettings({required super.child});
+  static bool maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_AnalyzerDesktopSettings>() !=
+      null;
+  @override
+  bool updateShouldNotify(_AnalyzerDesktopSettings oldWidget) => false;
+}
+
+class _AnalyzerSettingsSwitch extends StatelessWidget {
+  const _AnalyzerSettingsSwitch({
+    this.controlKey,
+    required this.title,
+    required this.value,
+    required this.onChanged,
+  });
+  final Key? controlKey;
+  final String title;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+  @override
+  Widget build(BuildContext context) =>
+      _AnalyzerDesktopSettings.maybeOf(context)
+      ? _AnalyzerSettingField(
+          title: Text(title),
+          trailing: Align(
+            alignment: Alignment.centerLeft,
+            child: DesktopToggle(
+              key: controlKey,
+              label: '',
+              value: value,
+              onChanged: onChanged,
+            ),
+          ),
+        )
+      : designSwitchListTile(
+          key: controlKey,
+          title: Text(title),
+          value: value,
+          onChanged: onChanged,
+        );
+}
+
+class _AnalyzerSettingsContent extends StatelessWidget {
+  const _AnalyzerSettingsContent({
+    required this.controller,
+    required this.ctrl,
+    required this.routing,
+    required this.loopbackOnly,
+    required this.desktop,
+  });
+  final AnalyzerController controller;
+  final Adi2Controller? ctrl;
+  final AnalyzerRouting? routing;
+  final bool loopbackOnly, desktop;
+
+  Widget _heading(String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+    child: Align(
+      alignment: Alignment.centerLeft,
+      child: Text(
+        title,
+        style: (desktop ? dts : ts)(12, weight: 600, color: Palette.amber),
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              tr(loopbackOnly ? 'Loopback zu USB' : 'Analyzer-Einstellungen'),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.close),
+            tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+            onPressed: () => Navigator.pop(context),
+          ),
+        ],
+      ),
+      if (!loopbackOnly) ...[
+        if (desktop) _heading(tr('Spektrum')),
+        ListenableBuilder(
+          listenable: controller,
+          builder: (context, _) => Column(
+            children: [
+              _AnalyzerSettingField(
+                title: Text(tr('Werkzeug')),
+                trailing: AnalyzerChoices<AnalyzerView>(
+                  key: const ValueKey('analyzer-tool'),
+                  values: AnalyzerView.values,
+                  value: controller.view,
+                  label: (tool) => tool.title,
+                  onSelected: controller.setView,
+                ),
+              ),
+              AnalyzerCaptureSource(
+                controller: controller,
+                ctrl: ctrl,
+                desktop: desktop,
+              ),
+              ...controller.view.settingsOptions(controller),
+            ],
+          ),
+        ),
+        if (desktop) _heading(tr('Anzeige im Hauptfenster')),
+        ListenableBuilder(
+          listenable: AppSettings.instance,
+          builder: (context, _) => _AnalyzerSettingField(
+            title: Text(tr('Anzeige im Hauptfenster')),
+            trailing: AnalyzerChoices<AnalyzerMainView>(
+              key: const ValueKey('analyzer-main-view-setting'),
+              values: isTablet(context)
+                  ? AnalyzerMainView.values
+                  : const [AnalyzerMainView.spectrum, AnalyzerMainView.levels],
+              value:
+                  !isTablet(context) &&
+                      AppSettings.instance.analyzerMainView ==
+                          AnalyzerMainView.both
+                  ? AnalyzerMainView.spectrum
+                  : AppSettings.instance.analyzerMainView,
+              label: (value) => tr(switch (value) {
+                AnalyzerMainView.spectrum => 'Spektrum',
+                AnalyzerMainView.levels => 'Pegel (Peak/RMS)',
+                AnalyzerMainView.both => 'Beides',
+              }),
+              onSelected: AppSettings.instance.setAnalyzerMainView,
+            ),
+          ),
+        ),
+        ListenableBuilder(
+          listenable: AppSettings.instance,
+          builder: (context, _) => _AnalyzerSettingsSwitch(
+            controlKey: const ValueKey('analyzer-player-setting'),
+            title: tr('Player beim Antippen des Graphen'),
+            value: AppSettings.instance.analyzerPlayerOnTap,
+            onChanged: AppSettings.instance.setAnalyzerPlayerOnTap,
+          ),
+        ),
+        const AnalyzerColorSetting(),
+        const AnalyzerRangeSetting(),
+      ],
+      if (desktop) _heading(tr('Loopback zu USB')),
+      AnalyzerLoopbackControls(ctrl: ctrl, routing: routing),
+      const Padding(
+        padding: EdgeInsets.all(16),
+        child: AnalyzerComparisonInfo(),
+      ),
+      // Selten gebraucht: ganz unten. Braucht den Testton per USB vom
+      // Smartphone; über den Host gibt es sie nicht, also auch nicht hier.
+      // Linux nimmt bitgenau auf (Quelle fest auf 100 %), keine Kalibrierung nötig.
+      if (!loopbackOnly &&
+          !controller.viaHost &&
+          ctrl?.viaHost != true &&
+          defaultTargetPlatform != TargetPlatform.linux)
+        Column(
+          children: [
+            if (desktop) _heading(tr('Kalibrierung')),
+            AnalyzerCalibrationSetting(
+              controller: controller,
+              deviceController: ctrl,
+            ),
+          ],
+        ),
+    ],
+  );
+}
 
 class AnalyzerRangeSetting extends StatelessWidget {
   const AnalyzerRangeSetting({super.key});
@@ -732,36 +1065,6 @@ class AnalyzerRangeSetting extends StatelessWidget {
         onSelected: AppSettings.instance.setAnalyzerRange,
       ),
     ),
-  );
-}
-
-class AnalyzerBandSetting extends StatelessWidget {
-  const AnalyzerBandSetting({super.key, this.inline = false});
-  final bool inline;
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: AppSettings.instance,
-    builder: (context, _) {
-      final choices = AnalyzerChoices<AnalyzerBandResolution>(
-        key: const ValueKey('analyzer-band-resolution'),
-        values: AnalyzerBandResolution.values,
-        value: AppSettings.instance.analyzerBandResolution,
-        label: (resolution) => inline
-            ? '1/${resolution.bandsPerOctave}'
-            : tr(switch (resolution) {
-                AnalyzerBandResolution.third => '1/3 Oktave',
-                AnalyzerBandResolution.sixth => '1/6 Oktave',
-                AnalyzerBandResolution.twelfth => '1/12 Oktave',
-              }),
-        onSelected: AppSettings.instance.setAnalyzerBandResolution,
-      );
-      return inline
-          ? Tooltip(message: tr('Bandauflösung'), child: choices)
-          : _AnalyzerSettingField(
-              title: Text(tr('Bandauflösung')),
-              trailing: choices,
-            );
-    },
   );
 }
 
@@ -804,7 +1107,10 @@ class AnalyzerCalibrationSetting extends StatefulWidget {
 bool analyzerCalibrationUsesUsb(Adi2Controller? ctrl) {
   final output = analyzerLoopbackSource(ctrl);
   if (output == null || ctrl?.variant == null) return false;
-  final source = ctrl!.value(output.address, OutIdx.source);
+  final address = ctrl!.outputSourceFollowsLine(output.address)
+      ? Adi2Addr.line
+      : output.address;
+  final source = ctrl.value(address, OutIdx.source);
   if (source == 0) {
     // In Auto/USB basic mode the connected USB host takes priority. Forced
     // AD/DA, Preamp, Dig Thru and DAC modes use external inputs instead.
@@ -812,10 +1118,11 @@ bool analyzerCalibrationUsesUsb(Adi2Controller? ctrl) {
     final mode = ctrl.value(Adi2Addr.device, 6);
     return mode == 0 || mode == 2;
   }
-  return source != null &&
-      (ctrl.variant!.isDac
-          ? source >= 3 && source <= 5
-          : source == 4 || source == 5);
+  if (ctrl.variant!.isDac) return source != null && source >= 3 && source <= 5;
+  final label = ctrl.outputSourceDefinition.options!.elementAtOrNull(
+    source ?? -1,
+  );
+  return label == 'USB 1/2' || label == 'USB 3/4';
 }
 
 /// Outputs of the connected model that report a mute state.
@@ -1075,7 +1382,7 @@ class _AnalyzerCalibrationSettingState
     required String content,
     required String action,
   }) async =>
-      await showDialog<bool>(
+      await showDesktopDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           scrollable: true,
@@ -1127,7 +1434,7 @@ class _AnalyzerCalibrationSettingState
             defaultTargetPlatform == TargetPlatform.linux) &&
         widget.deviceController != null;
     final accepted =
-        await showDialog<bool>(
+        await showDesktopDialog<bool>(
           context: context,
           builder: (context) {
             bool acknowledged = false;
@@ -1174,7 +1481,7 @@ class _AnalyzerCalibrationSettingState
                             ),
                           ),
                         if (canUseTone)
-                          SwitchListTile(
+                          designSwitchListTile(
                             key: const ValueKey('calibration-test-tone'),
                             contentPadding: EdgeInsets.zero,
                             title: Text(tr('Testton der App verwenden')),
@@ -1470,3 +1777,199 @@ class _AnalyzerCalibrationSettingState
     },
   );
 }
+
+/// Selecting an analysis source never rewrites the device's loopback routes.
+class AnalyzerCaptureSource extends StatelessWidget {
+  const AnalyzerCaptureSource({
+    super.key,
+    required this.controller,
+    this.ctrl,
+    this.desktop = false,
+  });
+  final AnalyzerController controller;
+  final Adi2Controller? ctrl;
+  final bool desktop;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([controller.presentation, ?ctrl]),
+    builder: (context, _) {
+      if (desktop) {
+        if (ctrl?.variant?.isDac == true) return const SizedBox.shrink();
+        return Wrap(
+          key: const ValueKey('analyzer-capture-source'),
+          spacing: 4,
+          runSpacing: 4,
+          children: [
+            SizedBox(
+              height: 26,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                widthFactor: 1,
+                child: Text(
+                  tr('Loopback'),
+                  key: const ValueKey('analyzer-capture-source-label'),
+                  style: dts(11, color: Palette.muted),
+                ),
+              ),
+            ),
+            for (var pair = 0; pair < controller.captureChannels ~/ 2; pair++)
+              Semantics(
+                selected: controller.sourcePair == pair,
+                child: TextButton(
+                  key: ValueKey('analyzer-capture-pair-$pair'),
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(0, 26),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    shape: const RoundedRectangleBorder(),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    backgroundColor: controller.sourcePair == pair
+                        ? Palette.surf2
+                        : Colors.transparent,
+                    foregroundColor: controller.sourcePair == pair
+                        ? Palette.amber
+                        : Palette.muted,
+                    side: BorderSide(
+                      color: controller.sourcePair == pair
+                          ? Palette.amber
+                          : Palette.line,
+                    ),
+                  ),
+                  onPressed: () => controller.setSourcePair(pair),
+                  child: Tooltip(
+                    message: analyzerCaptureSourceDescription(
+                      ctrl,
+                      controller.captureChannels,
+                      pair,
+                    ),
+                    child: Text(
+                      analyzerCaptureSourceLabel(
+                        ctrl,
+                        controller.captureChannels,
+                        pair,
+                      ),
+                      style: dts(11),
+                      maxLines: 1,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      }
+      if (controller.captureChannels <= 2 || ctrl?.variant?.isDac == true) {
+        return const SizedBox.shrink();
+      }
+      return InputDecorator(
+        decoration: InputDecoration(labelText: tr('Loopback')),
+        child: DropdownButton<int>(
+          key: const ValueKey('analyzer-capture-source'),
+          isExpanded: true,
+          value: controller.sourcePair,
+          items: [
+            for (var pair = 0; pair < controller.captureChannels ~/ 2; pair++)
+              DropdownMenuItem(
+                value: pair,
+                child: Tooltip(
+                  message: analyzerCaptureSourceDescription(
+                    ctrl,
+                    controller.captureChannels,
+                    pair,
+                  ),
+                  child: Text(
+                    analyzerCaptureSourceLabel(
+                      ctrl,
+                      controller.captureChannels,
+                      pair,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+          onChanged: (pair) {
+            if (pair != null) controller.setSourcePair(pair);
+          },
+        ),
+      );
+    },
+  );
+}
+
+String analyzerCaptureSourceLabel(
+  Adi2Controller? ctrl,
+  int channels,
+  int pair, {
+  bool full = false,
+}) {
+  final usb = full ? 'USB ${usbRecordPair(pair)}' : usbRecordPair(pair);
+  String labelled(String source) =>
+      trf('{Paar} · {Quelle}', {'Paar': usb, 'Quelle': source});
+  // Missing/stale status or a pending write cannot identify the capture source.
+  if (ctrl == null ||
+      ctrl.variant == null ||
+      !ctrl.offline && !usbCaptureAvailable(ctrl)) {
+    return usb;
+  }
+  if (analyzerOutputAddresses(ctrl).any(
+    (address) =>
+        !ctrl.offline &&
+        ctrl.value(address, OutIdx.loopback) !=
+            ctrl.confirmedValue(address, OutIdx.loopback),
+  )) {
+    return usb;
+  }
+  final route = analyzerCapturePairs(
+    ctrl,
+    channels,
+  ).where((r) => r.index == pair).firstOrNull;
+  if (route == null) {
+    // The manuals' record column marks 7/8 as unassigned, unlike playback.
+    return pair == 3 && analyzerCapturePairs(ctrl, channels).isNotEmpty
+        ? labelled(full ? tr('nicht belegt') : tr('frei'))
+        : usb;
+  }
+  if (route.output == null) {
+    final source = full
+        ? route.source
+        : switch (route.source) {
+            'Analog In' => 'Eingang',
+            'AES In' => 'AES',
+            'SPDIF In' => 'SPDIF',
+            _ => route.source,
+          };
+    return labelled(tr(source));
+  }
+  final output = switch (route.output) {
+    Adi2Addr.line => 'Line Out',
+    Adi2Addr.ph34 => 'Phones 3/4',
+    _ => null,
+  };
+  if (output == null) return usb;
+  final tap = switch (route.tap) {
+    1 => full ? 'pre FX' : 'pre',
+    2 => full ? 'post FX' : 'post',
+    3 => full ? 'post FX −6 dB' : 'post −6 dB',
+    _ => null,
+  };
+  if (tap == null) return usb;
+  return labelled(
+    trf(full ? 'Loopback {Ausgang} ({Abgriff})' : '{Ausgang} {Abgriff}', {
+      'Ausgang': tr(output),
+      'Abgriff': tr(tap),
+    }),
+  );
+}
+
+String analyzerCaptureSourceDescription(
+  Adi2Controller? ctrl,
+  int channels,
+  int pair,
+) => analyzerCaptureSourceLabel(ctrl, channels, pair, full: true);
+
+String analyzerDesktopCaptureSourceLabel(
+  Adi2Controller? ctrl,
+  int channels,
+  int pair,
+) => analyzerCaptureSourceLabel(ctrl, channels, pair);

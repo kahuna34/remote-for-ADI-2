@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'mpris.dart';
+import 'mpris.dart' if (dart.library.js_interop) 'mpris_web.dart';
 
 class NowPlayingInfo {
   const NowPlayingInfo({

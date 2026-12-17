@@ -351,7 +351,10 @@ void main() {
             ),
             findsNothing,
           );
-          expect(find.byType(EqSideSwitch), findsNothing);
+          expect(
+            tester.widget<EqSideSwitch>(find.byType(EqSideSwitch)).enabled,
+            isFalse,
+          );
 
           await tester.tap(dualSwitch());
           await tester.pumpAndSettle();
@@ -371,7 +374,10 @@ void main() {
           expect(tester.widget<EqPlot>(plot).eqAddr, Adi2Addr.lineEqR);
           await tester.tap(dualSwitch());
           await tester.pumpAndSettle();
-          expect(find.byType(EqSideSwitch), findsNothing);
+          expect(
+            tester.widget<EqSideSwitch>(find.byType(EqSideSwitch)).enabled,
+            isFalse,
+          );
           expect(tester.widget<EqPlot>(plot).eqAddr, Adi2Addr.lineEqL);
           expect(tester.getRect(clear), clearRect);
           expect(tester.getRect(plot), plotRect);

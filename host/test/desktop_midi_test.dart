@@ -12,6 +12,7 @@ import 'package:flutter_midi_command/flutter_midi_command.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'midi_process_fake.dart';
+import 'hotplug_midi_fake.dart';
 
 Map<String, Object?> device(String name, String serial) => {
   'name': name,
@@ -78,6 +79,128 @@ void main() {
     expect(midi.portInUse, isFalse);
     await midi.close();
   });
+  for (final platform in [TargetPlatform.macOS, TargetPlatform.linux]) {
+    for (final setupEvent in [false, true]) {
+      test(
+        '$platform: disposed device reconnects after loss (event=$setupEvent)',
+        () async {
+          final command = HotplugMidiCommand();
+          final midi = DesktopMidi(
+            command: command,
+            platform: platform,
+            macNameQuery: () async => [],
+          );
+          var lost = 0;
+          midi.onLost = () => lost++;
+          final received = <Uint8List>[];
+          final subscription = midi.packets.listen(received.add);
+          addTearDown(() async {
+            await midi.close();
+            await subscription.cancel();
+            await command.disposeFake();
+          });
+          for (var cycle = 0; cycle < 2; cycle++) {
+            expect(await midi.open(), 'ADI-2 DAC (99000001)');
+            command.receive([0xf0, 1, 0xf7]);
+            await Future<void>.delayed(Duration.zero);
+            expect(received.length, cycle + 1);
+            command.ports = [];
+            if (setupEvent) {
+              command.setup.add(MidiSetupChange.deviceDisconnected);
+              await Future<void>.delayed(Duration.zero);
+            }
+            expect(await midi.detect(), isNull);
+            expect(midi.portInUse, isFalse);
+            expect(lost, cycle + 1);
+            command.ports = [HotplugMidiCommand.device()];
+            expect(await midi.detect(), 'ADI-2 DAC (99000001)');
+          }
+          await midi.open();
+          expect(command.connections, 3);
+        },
+      );
+    }
+    test(
+      '$platform: close during connect cannot revive the old session',
+      () async {
+        final command = HotplugMidiCommand()..connecting = Completer<void>();
+        final midi = DesktopMidi(
+          command: command,
+          platform: platform,
+          macNameQuery: () async => [],
+        );
+        addTearDown(() async {
+          await midi.close();
+          await command.disposeFake();
+        });
+        final opening = expectLater(
+          midi.open(),
+          throwsA(isA<HostUsbException>()),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(command.connections, 1);
+        await midi.close();
+        command.connecting!.complete();
+        await opening;
+        expect(midi.portInUse, isFalse);
+        await midi.open();
+        expect(command.connections, 2);
+      },
+    );
+    test(
+      '$platform: new open queues behind a cancelled pending connect',
+      () async {
+        final command = HotplugMidiCommand()..connecting = Completer<void>();
+        final midi = DesktopMidi(
+          command: command,
+          platform: platform,
+          macNameQuery: () async => [],
+        );
+        addTearDown(() async {
+          await midi.close();
+          await command.disposeFake();
+        });
+        final cancelled = expectLater(
+          midi.open(),
+          throwsA(isA<HostUsbException>()),
+        );
+        await Future<void>.delayed(Duration.zero);
+        await midi.close();
+        final reopened = midi.open();
+        command.connecting!.complete();
+        await cancelled;
+        expect(await reopened, 'ADI-2 DAC (99000001)');
+        expect(command.connections, 2);
+        expect(midi.portInUse, isTrue);
+      },
+    );
+    test(
+      '$platform: reopening waits for native disconnect completion',
+      () async {
+        final command = HotplugMidiCommand();
+        final midi = DesktopMidi(
+          command: command,
+          platform: platform,
+          macNameQuery: () async => [],
+        );
+        addTearDown(() async {
+          await midi.close();
+          await command.disposeFake();
+        });
+        await midi.open();
+        command.disconnecting = Completer<void>();
+        final closing = midi.close();
+        final opening = midi.open();
+        await Future<void>.delayed(Duration.zero);
+        expect(command.connections, 1);
+        command.disconnecting!.complete();
+        await closing;
+        await opening;
+        expect(command.connections, 2);
+        expect(command.cached, contains('adi'));
+      },
+    );
+  }
   const port = 'ADI-2 DAC Midi Port 1';
   final dac = device('RME ADI-2 DAC', '99000001');
   final hexDac = {
@@ -257,6 +380,43 @@ void main() {
       expect(fallbacks, 1);
     },
   );
+
+  test('Round 26: native presence and macOS USB names exclude MADI', () {
+    const rejected = [
+      'HDSPe MADI FX',
+      'HDSPe FX MADI2 MIDI',
+      'MADI 2',
+      'UFX III',
+      'Fireface UFX III MIDI',
+    ];
+    const accepted = [
+      'ADI-2/4 Pro EX',
+      '2- ADI-2/4 Pro SE',
+      'ADI-2 Pro',
+      'ADI-2 DAC',
+      'MIDIIN2 (ADI-2 Pro)',
+      'ADI2 Pro',
+      'ADI 2 DAC',
+    ];
+    for (final name in [...rejected, ...accepted]) {
+      expect(WindowsPnp.isAdi2(name), accepted.contains(name), reason: name);
+    }
+    expect(
+      DesktopMidi.parseWindowsPnpPresence(
+        jsonEncode([
+          for (final name in [...rejected, ...accepted]) {'name': name},
+        ]),
+      ),
+      accepted,
+    );
+    final ioreg = [
+      for (final name in [...rejected, ...accepted])
+        '"USB Product Name" = "$name (12345678)"',
+    ].join('\n');
+    expect(DesktopMidi.parseUsbProductNames(ioreg), [
+      for (final name in accepted) '$name (12345678)',
+    ]);
+  });
 
   test('Windows: PnP-Anzeigename nutzt Busbeschreibung oder FriendlyName', () {
     expect(

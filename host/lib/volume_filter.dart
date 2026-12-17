@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:adi2_remote/device/volume_guard.dart';
 import 'package:adi2_remote/device/volume_options.dart';
+import 'package:adi2_remote/device/loopback.dart';
 import 'package:adi2_remote/host/host_protocol.dart';
 import 'package:adi2_remote/protocol/adi2_codec.dart';
 import 'package:adi2_remote/protocol/adi2_params.dart';
@@ -110,7 +111,11 @@ class HostVolumeFilter {
     return step.floor();
   }
 
-  Uint8List? filter(Uint8List bytes, {Object client = _defaultClient}) {
+  Uint8List? filter(
+    Uint8List bytes, {
+    Object client = _defaultClient,
+    bool localSetupAccess = false,
+  }) {
     limited = false;
     if (bytes.length < 7 ||
         bytes.length > 256 ||
@@ -124,8 +129,16 @@ class HostVolumeFilter {
     // anheben und lässt sich ohne vollständige Vorschau nicht begrenzen.
     if (bytes[5] == Adi2Cmd.presetRequest &&
         (bytes.length != 8 || bytes[6] < 0x0a || bytes[6] > 0x12)) {
-      limited = true;
-      return null;
+      final command = bytes.length == 8 ? bytes[6] : -1;
+      // Only the authenticated embedded desktop UI can use this exception;
+      // the server derives it from the local identity and loopback transport.
+      if (!localSetupAccess ||
+          bytes.first != 0xf0 ||
+          bytes.last != 0xf7 ||
+          !(command >= 1 && command <= 9 || command == 0x13)) {
+        limited = true;
+        return null;
+      }
     }
     if (bytes[5] != Adi2Cmd.paramsToDevice) {
       return {
@@ -139,8 +152,15 @@ class HostVolumeFilter {
     if ((bytes.length - 7) % 3 != 0) return null;
     final message = parseSysex(bytes);
     if (message is! Adi2ParamsMessage) return null;
+    final packetVariant = variantFor(Adi2Model.fromId(message.deviceId)!);
     final forwarded = <Adi2Param>[];
     for (final p in message.params) {
+      // Old clients may still send the unsupported Phones 1/2 parameter.
+      if (p.index == OutIdx.loopback &&
+          !hasOwnLoopback(packetVariant, p.address)) {
+        limited = true;
+        continue;
+      }
       if (!outputs.contains(p.address)) {
         forwarded.add(p);
         continue;

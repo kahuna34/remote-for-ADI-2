@@ -21,6 +21,49 @@ void main() {
     expect(freqToX(200), closeTo(1 / 3, 1e-10));
   });
 
+  test('Desktop labels contain every requested frequency and 3 dB steps', () {
+    expect(EqPlotScale.desktopFrequencyLabels, {
+      20: '20',
+      50: '50',
+      100: '100',
+      200: '200',
+      500: '500',
+      1000: '1k',
+      2000: '2k',
+      5000: '5k',
+      10000: '10k',
+      20000: '20k',
+    });
+    expect(
+      EqPlotScale.desktopMinorFrequencies,
+      containsAll([125, 150, 175, 1250, 1500, 1750, 12500, 15000, 17500]),
+    );
+    final scale = EqPlotScale.forShapes([]);
+    expect(scale.desktopGains, [-12, -9, -6, -3, 0, 3, 6, 9, 12]);
+    expect(EqPlotScale(20).desktopGains.first, -20);
+    expect(EqPlotScale(20).desktopGains.last, 20);
+  });
+
+  test(
+    'Desktop gain labels keep full 3-dB detail when it fits and never overlap',
+    () {
+      const scale = EqPlotScale(12);
+      expect(scale.desktopGainLabels(160, 14), scale.desktopGains);
+      for (final range in [12.0, 20.0]) {
+        for (final height in [70.0, 120.0, 200.0]) {
+          final labels = EqPlotScale(range).desktopGainLabels(height, 14);
+          expect(labels, containsAll([-range, 0, range]));
+          for (var i = 1; i < labels.length; i++) {
+            expect(
+              (labels[i] - labels[i - 1]) / (2 * range) * height,
+              greaterThanOrEqualTo(16),
+            );
+          }
+        }
+      }
+    },
+  );
+
   test('Lineare Kurven und einzelne 12-dB-Punkte verwenden ±12', () {
     final scale = EqPlotScale.forShapes([]);
     expect(scale.range, 12);

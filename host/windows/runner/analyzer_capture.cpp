@@ -1,10 +1,14 @@
+#include <regex>
 #include "analyzer_capture.h"
+#include "analyzer_device_match.h"
 #include "analyzer_pcm.h"
 
 #include <audioclient.h>
 #include <mmdeviceapi.h>
 #include <initguid.h>
 #include <functiondiscoverykeys_devpkey.h>
+#include <cfgmgr32.h>
+#include <devpkey.h>
 #include <ks.h>
 #include <ksmedia.h>
 #include <wrl/client.h>
@@ -31,6 +35,38 @@ std::string Utf8(const std::wstring& text) {
       result.data(), count, nullptr, nullptr);
   return result;
 }
+// MMDevice endpoint names may omit serials. Match their physical USB
+// container to a present USB devnode, never to endpoint enumeration order.
+std::string UsbSerial(IPropertyStore* properties) {
+  const PROPERTYKEY container_key = {DEVPKEY_Device_ContainerId.fmtid, DEVPKEY_Device_ContainerId.pid};
+  PROPVARIANT value; PropVariantInit(&value);
+  GUID container{};
+  const HRESULT hr = properties->GetValue(container_key, &value);
+  const bool valid = SUCCEEDED(hr) && value.vt == VT_CLSID && value.puuid;
+  if (valid) container = *value.puuid;
+  PropVariantClear(&value);
+  if (!valid || IsEqualGUID(container, GUID_NULL)) return {};
+  ULONG length = 0;
+  if (CM_Get_Device_ID_List_SizeW(&length, nullptr, CM_GETIDLIST_FILTER_PRESENT) != CR_SUCCESS || !length) return {};
+  std::vector<wchar_t> ids(length);
+  if (CM_Get_Device_ID_ListW(nullptr, ids.data(), length, CM_GETIDLIST_FILTER_PRESENT) != CR_SUCCESS) return {};
+  for (const wchar_t* id = ids.data(); *id; id += wcslen(id) + 1) {
+    if (_wcsnicmp(id, L"USB\\", 4) != 0) continue;
+    DEVINST node = 0;
+    if (CM_Locate_DevNodeW(&node, const_cast<wchar_t*>(id), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) continue;
+    GUID candidate{}; DEVPROPTYPE type = 0; ULONG size = sizeof(candidate);
+    if (CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_ContainerId, &type,
+        reinterpret_cast<PBYTE>(&candidate), &size, 0) != CR_SUCCESS ||
+        type != DEVPROP_TYPE_GUID || !IsEqualGUID(candidate, container)) continue;
+    const std::wstring path(id);
+    const auto slash = path.find_last_of(L'\\');
+    const std::wstring serial = slash == std::wstring::npos ? L"" : path.substr(slash + 1);
+    if (!serial.empty() && std::all_of(serial.begin(), serial.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; })) {
+      return Utf8(serial);
+    }
+  }
+  return {};
+}
 struct ComScope {
   ComScope() { Check(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)); }
   ~ComScope() { CoUninitialize(); }
@@ -45,17 +81,19 @@ struct Handle {
 };
 std::string ErrorCode(HRESULT hr) {
   return hr == E_ACCESSDENIED || hr == HRESULT_FROM_WIN32(ERROR_ACCESS_DISABLED_BY_POLICY)
-      ? "analyzer_permission" : "analyzer_no_input";
+      ? "analyzer_permission"
+      : hr == HRESULT_FROM_WIN32(ERROR_DUP_NAME) ? "analyzer_capture_ambiguous"
+      : "analyzer_no_input";
 }
 }  // namespace
 
-AnalyzerCapture::AnalyzerCapture(flutter::BinaryMessenger* messenger, HWND window)
-    : window_(window), stop_(CreateEvent(nullptr, TRUE, FALSE, nullptr)) {
+AnalyzerCapture::AnalyzerCapture(flutter::BinaryMessenger* messenger, HWND window, const std::string& device_id)
+    : messenger_(messenger), window_(window), stop_(CreateEvent(nullptr, TRUE, FALSE, nullptr)) {
   const auto* codec = &flutter::StandardMethodCodec::GetInstance();
   method_ = std::make_unique<flutter::MethodChannel<EncodableValue>>(
-      messenger, "adi2/analyzer", codec);
+      messenger, "adi2/analyzer" + (device_id.empty() ? "" : "/" + device_id), codec);
   events_ = std::make_unique<flutter::EventChannel<EncodableValue>>(
-      messenger, "adi2/analyzer/events", codec);
+      messenger, "adi2/analyzer" + (device_id.empty() ? "" : "/" + device_id) + "/events", codec);
   events_->SetStreamHandler(std::make_unique<flutter::StreamHandlerFunctions<EncodableValue>>(
       [this](const EncodableValue*, std::unique_ptr<flutter::EventSink<EncodableValue>>&& sink)
           -> std::unique_ptr<flutter::StreamHandlerError<EncodableValue>> {
@@ -66,11 +104,29 @@ AnalyzerCapture::AnalyzerCapture(flutter::BinaryMessenger* messenger, HWND windo
       }));
   method_->SetMethodCallHandler([this](const auto& call, auto result) {
     const auto& name = call.method_name();
-    if (name == "permission" || name == "requestPermission") {
+    if (name == "create") {
+      const auto* id = call.arguments() ? std::get_if<std::string>(call.arguments()) : nullptr;
+      if (!id || !std::regex_match(*id, std::regex("[a-f0-9]{64}"))) {
+        result->Error("invalid_device", "Invalid device"); return;
+      }
+      if (children_.find(*id) == children_.end()) {
+        children_.emplace(*id, std::make_unique<AnalyzerCapture>(messenger_, window_, *id));
+      }
+      result->Success();
+    } else if (name == "permission" || name == "requestPermission") {
       // Windows grants/denies access when IAudioClient activates/initializes.
       result->Success(EncodableValue(true));
     } else if (name == "start") {
-      try { Start(); result->Success(); }
+      try {
+        Stop(); target_name_.clear();
+        if (const auto* args = call.arguments() ? std::get_if<EncodableMap>(call.arguments()) : nullptr) {
+          const auto it = args->find(EncodableValue("deviceName"));
+          if (it != args->end()) {
+            if (const auto* value = std::get_if<std::string>(&it->second)) target_name_ = *value;
+          }
+        }
+        Start(); result->Success();
+      }
       catch (...) { result->Error("analyzer_no_input", "Capture unavailable"); }
     } else if (name == "stop") {
       Stop(); result->Success();
@@ -110,7 +166,7 @@ void AnalyzerCapture::Queue(Packet packet) {
   // Bound the bridge to 250 ms. A stall fails instead of leaking memory or
   // silently joining discontinuous audio. There is only one posted UI wakeup.
   if (packet.rate && queued_samples_ + packet.pcm.size() >
-      static_cast<size_t>(packet.rate / 2)) {
+      static_cast<size_t>(packet.rate / 4 * packet.channels)) {
     packet = Packet{}; packet.error = "analyzer_no_input";
     packets_.clear(); queued_samples_ = 0;
     stopping_ = true; SetEvent(stop_);
@@ -122,6 +178,7 @@ void AnalyzerCapture::Queue(Packet packet) {
 }
 
 void AnalyzerCapture::Drain() {
+  for (auto& child : children_) child.second->Drain();
   std::deque<Packet> packets;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -137,12 +194,14 @@ void AnalyzerCapture::Drain() {
     sink_->Success(EncodableValue(EncodableMap{
       {EncodableValue("pcm"), EncodableValue(std::move(p.pcm))},
       {EncodableValue("sampleRate"), EncodableValue(p.rate)},
+      {EncodableValue("channels"), EncodableValue(p.channels)},
       {EncodableValue("device"), EncodableValue(p.device)},
       {EncodableValue("routeVerified"), EncodableValue(true)},
       {EncodableValue("calibrationIdentity"), EncodableValue(EncodableMap{
         {EncodableValue("hostManufacturer"), EncodableValue("Windows")},
         {EncodableValue("hostModel"), EncodableValue(p.computer)},
-        {EncodableValue("usbName"), EncodableValue(p.device)}})}}));
+        {EncodableValue("usbName"), EncodableValue(p.device)},
+        {EncodableValue("usbSerial"), EncodableValue(p.serial)}})}}));
   }
 }
 
@@ -156,7 +215,9 @@ void AnalyzerCapture::Run() {
     Check(enumerator->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &collection));
     UINT count = 0; Check(collection->GetCount(&count));
     ComPtr<IMMDevice> device;
-    std::string name;
+    std::string name, usb_serial;
+    std::vector<ComPtr<IMMDevice>> endpoints;
+    std::vector<adi_capture::Device> descriptors;
     for (UINT i = 0; i < count; i++) {
       ComPtr<IMMDevice> candidate; Check(collection->Item(i, &candidate));
       ComPtr<IPropertyStore> properties; Check(candidate->OpenPropertyStore(STGM_READ, &properties));
@@ -165,13 +226,25 @@ void AnalyzerCapture::Run() {
       std::wstring friendly = SUCCEEDED(hr) && value.vt == VT_LPWSTR && value.pwszVal
           ? value.pwszVal : L"";
       PropVariantClear(&value);
-      auto upper = friendly;
-      std::transform(upper.begin(), upper.end(), upper.begin(),
-          [](wchar_t ch) { return static_cast<wchar_t>(std::towupper(ch)); });
-      if (upper.find(L"ADI-2") == std::wstring::npos) continue;
-      // Refuse an ambiguous route rather than recording another attached unit.
-      if (device) throw E_FAIL;
-      device = candidate; name = Utf8(friendly);
+      // Same word-boundary rule as lib/device/adi2_name.dart.
+      static const std::wregex adi_name(
+          LR"((^|[^a-z0-9])adi[- ]?2($|[^a-z0-9]))", std::regex::icase);
+      if (!std::regex_search(friendly, adi_name)) continue;
+      const std::string candidate_name = Utf8(friendly);
+      LPWSTR endpoint_id = nullptr;
+      Check(candidate->GetId(&endpoint_id));
+      const std::wstring id(endpoint_id);
+      CoTaskMemFree(endpoint_id);
+      endpoints.push_back(candidate);
+      descriptors.push_back({candidate_name, UsbSerial(properties.Get()), Utf8(id)});
+    }
+    const auto selected = adi_capture::Select(descriptors, target_name_);
+    if (selected.size() > 1) throw HRESULT_FROM_WIN32(ERROR_DUP_NAME);
+    if (!selected.empty()) {
+      const auto index = selected.front();
+      device = endpoints[index]; name = descriptors[index].name;
+      usb_serial = descriptors[index].serial.empty()
+          ? adi_capture::SerialInName(name) : descriptors[index].serial;
     }
     if (!device) throw HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
     wchar_t computer[MAX_COMPUTERNAME_LENGTH + 1] = {};
@@ -192,7 +265,7 @@ void AnalyzerCapture::Run() {
       pcm = IsEqualGUID(ext->SubFormat, KSDATAFORMAT_SUBTYPE_PCM);
     }
     const WORD bits = raw->wBitsPerSample;
-    if (raw->nChannels < 2 || raw->nSamplesPerSec < 40000 || raw->nSamplesPerSec > 1536000 ||
+    if ((raw->nChannels != 2 && raw->nChannels != 6 && raw->nChannels != 8) || raw->nSamplesPerSec < 40000 || raw->nSamplesPerSec > 1536000 ||
         !((floating && bits == 32) || (pcm && (bits == 16 || bits == 24 || bits == 32))) ||
         raw->nBlockAlign != raw->nChannels * (bits / 8)) throw E_FAIL;
     Handle ready;
@@ -220,14 +293,17 @@ void AnalyzerCapture::Run() {
         if (FAILED(failure)) break;
         const bool discontinuity = have_packet && (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY);
         Packet packet; packet.rate = static_cast<int>(raw->nSamplesPerSec);
-        packet.device = name; packet.computer = computer_name;
+        packet.channels = static_cast<int>(raw->nChannels);
+        packet.device = name; packet.computer = computer_name; packet.serial = usb_serial;
         try {
-          packet.pcm.resize(static_cast<size_t>(frames) * 2);
+          packet.pcm.resize(static_cast<size_t>(frames) * packet.channels);
           if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT) && data) {
             for (UINT32 frame = 0; frame < frames; frame++) {
               const BYTE* p = data + static_cast<size_t>(frame) * raw->nBlockAlign;
-              packet.pcm[frame * 2] = adi2::AnalyzerPcmSample(p, bits, floating);
-              packet.pcm[frame * 2 + 1] = adi2::AnalyzerPcmSample(p + bits / 8, bits, floating);
+              for (int ch = 0; ch < packet.channels; ch++) {
+                packet.pcm[frame * packet.channels + ch] =
+                    adi2::AnalyzerPcmSample(p + ch * bits / 8, bits, floating);
+              }
             }
           }
         } catch (...) { capture->ReleaseBuffer(frames); throw; }

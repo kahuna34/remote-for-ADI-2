@@ -104,7 +104,12 @@ class HostEnvelope {
     final encryptionKey = base64Url.decode(
       hostMac(key, ['analyzer-chacha20-v1', direction]),
     );
-    final nonce = ByteData(12)..setUint64(4, sequence, Endian.little);
+    // Uint64 accessors throw on Dart's JavaScript runtime. Keep the same
+    // 64-bit little-endian nonce as native hosts using web-safe 32-bit words.
+    // Division is intentional: JavaScript bit shifts discard the high word.
+    final nonce = ByteData(12)
+      ..setUint32(4, sequence & 0xffffffff, Endian.little)
+      ..setUint32(8, sequence ~/ 0x100000000, Endian.little);
     return hostAnalyzerCipher(data, encryptionKey, nonce.buffer.asUint8List());
   }
 
@@ -141,20 +146,29 @@ class HostEndpoint {
     required this.name,
     required this.address,
     required this.port,
+    this.secure = false,
   });
   final String id, name, address;
   final int port;
-  Uri get uri => Uri(scheme: 'ws', host: address, port: port, path: '/adi2');
+  final bool secure;
+  Uri get uri => Uri(
+    scheme: secure ? 'wss' : 'ws',
+    host: address,
+    port: port,
+    path: '/adi2',
+  );
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
     'address': address,
     'port': port,
+    if (secure) 'secure': true,
   };
   factory HostEndpoint.fromJson(Map<String, dynamic> j) => HostEndpoint(
     id: j['id'] as String,
     name: j['name'] as String,
     address: j['address'] as String,
     port: j['port'] as int,
+    secure: j['secure'] == true,
   );
 }

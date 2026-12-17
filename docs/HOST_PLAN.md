@@ -1,6 +1,6 @@
 # Computer control: host and Linux
 
-Version **1.3.0 (10)** · [Deutsch](HOST_PLAN.de.md) · [User guide](USER_GUIDE.md#control-through-a-computer-host)
+Version **1.4.0 (12)** · [Deutsch](HOST_PLAN.de.md) · [User guide](USER_GUIDE.md#control-through-a-computer-host)
 
 **Remote for ADI-2 Host** on Mac and Windows includes device controls on the computer and Wi-Fi control from smartphones, tablets and other computers. **Remote for ADI-2** on Linux combines the same interface and host in one AppImage.
 
@@ -16,9 +16,9 @@ A computer can also select another computer under **Connect via host** and enter
 
 ## Analyzer and player
 
-The host captures ADI-2 USB channels 1/2 only while an analyzer is visible and does not save audio. Use loopback **post FX** to compare with the device display; **post −6 dB** reads 6 dB lower. Local desktop interfaces offer 30/60 fps, default 30.
+The host captures the selected ADI-2 USB pair only while an analyzer is visible and does not save audio. Use loopback **post FX** to compare with the device display; **post −6 dB** reads 6 dB lower. Local desktop interfaces offer 30/60 fps, default 30.
 
-On Mac, allow microphone permission for USB capture. Windows requires desktop-app microphone access. Linux capture uses PipeWire/PulseAudio, is bit-perfect and needs no calibration. The test-signal generator is available only on Linux with a local ADI-2.
+On Mac, allow microphone permission for USB capture. Windows requires desktop-app microphone access. Linux capture uses PipeWire/PulseAudio, is bit-perfect and needs no calibration.
 
 The Mac player supports running Music and Spotify instances and requires Automation permission. Windows uses active media sessions; Linux uses MPRIS. Metadata, artwork and controls depend on the player.
 

@@ -1,3 +1,5 @@
+import 'desktop/desktop_popup.dart';
+
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -46,7 +48,7 @@ class _MainViewColorsEditorState extends State<MainViewColorsEditor> {
   int? _output;
 
   Future<void> _pick(MainViewControl id) async {
-    final color = await showDialog<EasyTileColor>(
+    final color = await showDesktopDialog<EasyTileColor>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(mainViewControlName(id)),

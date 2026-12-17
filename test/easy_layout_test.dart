@@ -4,6 +4,7 @@ import 'package:adi2_remote/app_settings.dart';
 import 'package:adi2_remote/easy/easy_layout.dart';
 import 'package:adi2_remote/eq/eq_library.dart';
 import 'package:adi2_remote/protocol/adi2_params.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -708,18 +709,33 @@ void main() {
     });
   }
 
-  test('Source and Basic Mode validation follows the model', () {
-    const source = EasyTile(type: EasyTileType.sourceDirect, param: 6);
-    expect(EasyTile.fromJson(source.toJson(), Adi2Variant.pro4ex), isNotNull);
-    expect(EasyTile.fromJson(source.toJson(), Adi2Variant.pro4se), isNull);
-    expect(
-      EasyTile.fromJson(
-        const EasyTile(type: EasyTileType.basicMode, param: 5).toJson(),
-        Adi2Variant.pro,
-      ),
-      isNotNull,
-    );
-  });
+  test(
+    'Source validation preserves DAC-mode indices and Basic Mode follows model',
+    () {
+      const source = EasyTile(type: EasyTileType.sourceDirect, param: 6);
+      expect(EasyTile.fromJson(source.toJson(), Adi2Variant.pro4ex), isNotNull);
+      // Index 6 is USB 3/4 in Basic Mode DAC, including non-EX models.
+      expect(EasyTile.fromJson(source.toJson(), Adi2Variant.pro4se), isNotNull);
+      expect(EasyTile.fromJson(source.toJson(), Adi2Variant.pro), isNotNull);
+      expect(EasyTile.fromJson(source.toJson(), Adi2Variant.dac), isNull);
+      for (final variant in Adi2Variant.values) {
+        expect(
+          EasyTile.fromJson(
+            const EasyTile(type: EasyTileType.sourceDirect, param: 7).toJson(),
+            variant,
+          ),
+          isNull,
+        );
+      }
+      expect(
+        EasyTile.fromJson(
+          const EasyTile(type: EasyTileType.basicMode, param: 5).toJson(),
+          Adi2Variant.pro,
+        ),
+        isNotNull,
+      );
+    },
+  );
 
   test(
     'Settings persist per variant and serialize rapid writes in order',
@@ -750,4 +766,40 @@ void main() {
       await settings.setEasyMode(false);
     },
   );
+
+  testWidgets('Host: slider tiles only offer shapes that fit a slider', (
+    tester,
+  ) async {
+    bool ok(EasyTileType type, EasyTileSize size, double h) =>
+        EasyTile.supportsShape(type, size, h);
+    for (final type in [EasyTileType.bass, EasyTileType.treble]) {
+      expect(ok(type, EasyTileSize.single, 2), isTrue);
+      expect(ok(type, EasyTileSize.third, 2), isTrue);
+      expect(ok(type, EasyTileSize.single, 1.5), isFalse);
+      expect(ok(type, EasyTileSize.fifth, 2), isFalse);
+      expect(ok(type, EasyTileSize.threeFifths, 0.5), isTrue);
+      expect(ok(type, EasyTileSize.wide, 0.5), isFalse);
+      expect(ok(type, EasyTileSize.full, 1), isTrue);
+      expect(ok(type, EasyTileSize.single, 1), isFalse);
+      expect(ok(type, EasyTileSize.wide, 2), isFalse);
+      expect(EasyTile.defaults(type).size, EasyTileSize.single);
+      expect(EasyTile.defaults(type).height, 2);
+    }
+    expect(ok(EasyTileType.balance, EasyTileSize.full, 1), isTrue);
+    expect(ok(EasyTileType.balance, EasyTileSize.threeQuarters, 0.5), isTrue);
+    expect(ok(EasyTileType.balance, EasyTileSize.wide, 0.5), isFalse);
+    expect(ok(EasyTileType.balance, EasyTileSize.single, 2), isFalse);
+    expect(ok(EasyTileType.balance, EasyTileSize.single, 1), isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('Phone: tone tile shapes stay unchanged', (tester) async {
+    expect(
+      EasyTile.supportsShape(EasyTileType.bass, EasyTileSize.wide, 1),
+      isTrue,
+    );
+    expect(
+      EasyTile.supportsShape(EasyTileType.balance, EasyTileSize.wide, 2),
+      isTrue,
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 }

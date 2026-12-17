@@ -3,9 +3,12 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:adi2_remote/analyzer/analyzer_dsp.dart';
+import 'package:adi2_remote/analyzer/analyzer_multichannel.dart';
 import 'package:adi2_remote/analyzer/linux_capture.dart';
 import 'package:adi2_remote/host/host_analyzer_protocol.dart';
 import 'package:flutter/services.dart';
+
+import 'host_log.dart';
 
 abstract class HostAnalyzerCapture {
   Stream<dynamic> get events;
@@ -14,7 +17,9 @@ abstract class HostAnalyzerCapture {
 }
 
 class LinuxHostAnalyzerCapture implements HostAnalyzerCapture {
-  final _capture = LinuxAnalyzerCapture();
+  LinuxHostAnalyzerCapture({String? deviceName})
+    : _capture = LinuxAnalyzerCapture(deviceName: deviceName);
+  final LinuxAnalyzerCapture _capture;
   @override
   Stream<dynamic> get events => _capture.events;
   @override
@@ -25,20 +30,42 @@ class LinuxHostAnalyzerCapture implements HostAnalyzerCapture {
 }
 
 class NativeHostAnalyzerCapture implements HostAnalyzerCapture {
-  static const _method = MethodChannel('adi2/analyzer');
-  static const _events = EventChannel('adi2/analyzer/events');
+  NativeHostAnalyzerCapture({this.deviceId, this.deviceName});
+  final String? deviceId, deviceName;
+  static const _control = MethodChannel('adi2/analyzer');
+  String get _suffix => deviceId == null ? '' : '/$deviceId';
+  MethodChannel get _method => MethodChannel('adi2/analyzer$_suffix');
+  Future<void>? _created;
+  Future<void> _ensureCreated() => _created ??= () async {
+    if (deviceId != null) await _control.invokeMethod<void>('create', deviceId);
+  }();
   @override
-  Stream<dynamic> get events => _events.receiveBroadcastStream();
-  @override
-  Future<void> start() async {
-    if (await _method.invokeMethod<bool>('requestPermission') != true) {
-      throw PlatformException(code: 'analyzer_permission');
-    }
-    await _method.invokeMethod<void>('start');
+  Stream<dynamic> get events async* {
+    await _ensureCreated();
+    yield* EventChannel('adi2/analyzer$_suffix/events')
+        .receiveBroadcastStream();
   }
 
   @override
-  Future<void> stop() => _method.invokeMethod<void>('stop');
+  Future<void> start() async {
+    if (deviceName != null &&
+        (deviceName!.trim().isEmpty ||
+            deviceName!.contains('…') ||
+            deviceName!.contains('...'))) {
+      throw PlatformException(code: 'analyzer_invalid_target');
+    }
+    await _ensureCreated();
+    if (await _method.invokeMethod<bool>('requestPermission') != true) {
+      throw PlatformException(code: 'analyzer_permission');
+    }
+    await _method.invokeMethod<void>('start', {'deviceName': deviceName});
+  }
+
+  @override
+  Future<void> stop() async {
+    await _created;
+    if (_created != null) await _method.invokeMethod<void>('stop');
+  }
 }
 
 typedef HostAnalyzerSend = void Function(
@@ -54,19 +81,25 @@ class _Client {
     this.bars,
     this.levelsOnly,
     this.interval,
+    this.minFrequency,
+    this.dcBand,
+    this.sourcePair,
   );
   final AnalyzerBandResolution resolution;
   final HostAnalyzerSend send;
-  final int version;
-  final bool bars, levelsOnly;
+  final int version, sourcePair;
+  final bool bars, levelsOnly, dcBand;
+  final double minFrequency;
   final Duration interval;
+
   /// Clients at ≤30 fps share a half-rate analysis (less CPU).
   bool get lowRate => interval >= const Duration(milliseconds: 33);
-  (AnalyzerBandResolution, bool, bool) get key =>
-      (resolution, levelsOnly, lowRate);
+  (AnalyzerBandResolution, bool, bool, int) get key =>
+      (resolution, levelsOnly, lowRate, sourcePair);
   String? metadata;
   Duration? sentAt;
   AnalyzerFrame? pending;
+  final pairMeters = <int, AnalyzerFrame>{};
   Timer? timer;
   // Flusskontrolle: gesendete und von der App bestätigte Bilder.
   int sent = 0;
@@ -84,7 +117,7 @@ class _Analysis {
         spectrumAnalysis: !levelsOnly,
         frameRate: lowRate ? 30 : 60,
       )..bandResolution = resolution;
-  final AnalyzerDsp dsp;
+  AnalyzerDsp dsp;
   double seconds = 0;
   final peak = [-120.0, -120.0], squares = [0.0, 0.0];
   final clipped = [false, false];
@@ -111,11 +144,13 @@ class HostAnalyzer {
   final HostAnalyzerCapture capture;
   final Duration Function() _now;
   final _clients = <Object, _Client>{};
-  final _analyses = <(AnalyzerBandResolution, bool, bool), _Analysis>{};
+  final _analyses = <(AnalyzerBandResolution, bool, bool, int), _Analysis>{};
   StreamSubscription<dynamic>? _subscription;
   Future<void> _work = Future.value();
   bool _running = false, _disposed = false, _restartRequired = false;
   int _generation = 0;
+  int _channels = 2;
+  final _pairMeters = CapturePairMeters();
   int get analysisCount => _analyses.length;
 
   Future<void> start(
@@ -126,6 +161,9 @@ class HostAnalyzer {
     bool bars = false,
     bool levelsOnly = false,
     int? fps,
+    double minFrequency = 16,
+    bool dcBand = true,
+    int sourcePair = 0,
   }) {
     if (_disposed) return Future.value();
     final previous = _clients[client];
@@ -141,6 +179,9 @@ class HostAnalyzer {
       fps == 30 || fps == 60
           ? Duration(microseconds: (1000000 / fps!).ceil())
           : hostAnalyzerInterval,
+      minFrequency,
+      dcBand,
+      sourcePair >= 0 && sourcePair < 4 ? sourcePair : 0,
     )..metadata = previous?.version == version ? previous?.metadata : null;
     _refreshAnalyses();
     return _queue();
@@ -183,6 +224,8 @@ class HostAnalyzer {
 
   Future<void> _stopCapture() async {
     _running = false;
+    _pairMeters.reset();
+    _channels = 2;
     _generation++;
     try {
       await capture.stop();
@@ -231,8 +274,13 @@ class HostAnalyzer {
   }
 
   void _fail(String status, {String? detail}) {
+    HostLog.write(
+      'Analyzer capture: $status${const ['no_candidates', 'ambiguous_candidates'].contains(detail) ? ' ($detail)' : ''}',
+    );
     final code = status == 'permissionDenied' || status == 'analyzer_permission'
         ? 'analyzer_permission'
+        : status == 'analyzer_capture_ambiguous'
+        ? status
         : 'analyzer_no_input';
     final clients = _clients.values.toList();
     for (final c in _clients.values) {
@@ -253,6 +301,15 @@ class HostAnalyzer {
 
   void _event(dynamic data) {
     if (data is! Map || _clients.isEmpty) return;
+    if (data['captureDevice'] case final String label) {
+      // Native diagnostics contain only the model and the last two digits.
+      if (RegExp(
+        r'^ADI-2(?:/4)?(?: (?:Pro|DAC)(?: (?:EX|SE))?)?(?: \.\.\.\d{1,2})?$',
+      ).hasMatch(label)) {
+        HostLog.write('Analyzer capture: opened $label');
+      }
+      return;
+    }
     if (data['status'] case final String status) {
       _fail(status, detail: data['detail'] as String?);
       return;
@@ -263,13 +320,51 @@ class HostAnalyzer {
       final pcm = input is List<double>
           ? input
           : input.map((v) => (v as num).toDouble()).toList();
+      final channels = captureChannelCount(data['channels']);
       if (rate < 40000 ||
-          pcm.length > rate ||
+          rate > 1536000 ||
+          pcm.length % channels != 0 ||
+          pcm.length > rate * channels ~/ 2 ||
           // Linux validates each Float32 while decoding; native events are untrusted.
           (capture is! LinuxHostAnalyzerCapture &&
               pcm.any((v) => !v.isFinite))) {
         throw const FormatException('Analyzer PCM');
       }
+      if (_channels != channels) {
+        _pairMeters.reset();
+        for (final client in _clients.values) {
+          client.pending = null;
+          client.pairMeters.clear();
+          client.metadata = null;
+          client.timer?.cancel();
+          client.timer = null;
+        }
+        for (final entry in _analyses.entries) {
+          final analysis = entry.value;
+          analysis.dsp = AnalyzerDsp(
+            spectrumAnalysis: !entry.key.$2,
+            frameRate: entry.key.$3 ? 30 : 60,
+          )..bandResolution = entry.key.$1;
+          analysis.reset();
+          analysis.timer?.cancel();
+          analysis.timer = null;
+          analysis.latest = null;
+          analysis.rate = null;
+        }
+      }
+      _channels = channels;
+      if (channels > 2) {
+        _pairMeters.add(pcm, rate, channels);
+        for (final client in _clients.values) {
+          for (final entry in _pairMeters.updates.entries) {
+            client.pairMeters[entry.key] = coalesceAnalyzerFrames(
+              client.pairMeters[entry.key],
+              entry.value,
+            );
+          }
+        }
+      }
+      final pairs = <int, List<double>>{};
       for (final entry in _analyses.entries.toList()) {
         final a = entry.value;
         if (a.rate != rate) {
@@ -280,7 +375,12 @@ class HostAnalyzer {
           a.sentAt = null;
           a.rate = rate;
         }
-        for (final f in a.dsp.add(pcm, rate)) {
+        final pair = entry.key.$4 < channels ~/ 2 ? entry.key.$4 : 0;
+        final stereo = pairs.putIfAbsent(
+          pair,
+          () => captureStereoPair(pcm, channels, pair),
+        );
+        for (final f in a.dsp.add(stereo, rate)) {
           a.seconds += f.seconds;
           for (var ch = 0; ch < 2; ch++) {
             a.peak[ch] = math.max(a.peak[ch], f.peak[ch]);
@@ -290,6 +390,8 @@ class HostAnalyzer {
           a.latest = f;
           a.metadata = {
             'sampleRate': rate,
+            'channels': channels,
+            'sourcePair': pair,
             'device': data['device'],
             'calibrationIdentity': data['calibrationIdentity'],
           };
@@ -311,12 +413,16 @@ class HostAnalyzer {
     }
   }
 
-  Duration _interval((AnalyzerBandResolution, bool, bool) key) => _clients.values
+  Duration _interval((AnalyzerBandResolution, bool, bool, int) key) => _clients
+      .values
       .where((c) => c.key == key)
       .map((c) => c.interval)
       .reduce((a, b) => a < b ? a : b);
 
-  void _emit((AnalyzerBandResolution, bool, bool) resolution, _Analysis a) {
+  void _emit(
+    (AnalyzerBandResolution, bool, bool, int) resolution,
+    _Analysis a,
+  ) {
     final f = a.latest;
     if (f == null || a.seconds <= 0) return;
     a.timer?.cancel();
@@ -362,11 +468,22 @@ class HostAnalyzer {
         client.pending = null;
         client.sentAt = now;
         client.send('analyzer_frame', {
-          ...encodeHostAnalyzerFrame(legacy),
+          ...encodeHostAnalyzerFrame(
+            legacy,
+            minFrequency: client.minFrequency,
+            dcBand: client.dcBand,
+          ),
+          'channels': _channels,
+          'sourcePair': metadata['sourcePair'],
+          'pairMeters': encodeCapturePairMeters({
+            ..._pairMeters.frames,
+            ...client.pairMeters,
+          }),
           if (metadata['device'] != null) 'device': metadata['device'],
           if (metadata['calibrationIdentity'] != null)
             'calibrationIdentity': metadata['calibrationIdentity'],
         });
+        client.pairMeters.clear();
       }
     }
     a.sentAt = now;
@@ -397,14 +514,22 @@ class HostAnalyzer {
     final out = client.pending!;
     client.pending = null;
     client.sentAt = now;
-    client.send(
-      'analyzer_frame',
-      encodeHostAnalyzerFrameV2(
+    client.send('analyzer_frame', {
+      ...encodeHostAnalyzerFrameV2(
         out,
         bars: client.bars,
         levelsOnly: client.levelsOnly,
+        minFrequency: client.minFrequency,
+        dcBand: client.dcBand,
       ),
-    );
+      'channels': _channels,
+      'sourcePair': client.sourcePair < _channels ~/ 2 ? client.sourcePair : 0,
+      'pairMeters': encodeCapturePairMeters({
+        ..._pairMeters.frames,
+        ...client.pairMeters,
+      }),
+    });
+    client.pairMeters.clear();
     client.sent++;
   }
 

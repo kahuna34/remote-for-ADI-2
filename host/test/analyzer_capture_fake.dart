@@ -7,6 +7,7 @@ class FakeAnalyzerCapture implements HostAnalyzerCapture {
   int starts = 0, stops = 0;
   Object? failure;
   Completer<void>? starting;
+  Completer<void>? stopping;
   @override
   Stream<dynamic> get events => input.stream;
   @override
@@ -19,5 +20,6 @@ class FakeAnalyzerCapture implements HostAnalyzerCapture {
   @override
   Future<void> stop() async {
     stops++;
+    await stopping?.future;
   }
 }

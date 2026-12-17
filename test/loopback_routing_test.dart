@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:adi2_remote/analyzer/analyzer_routing.dart';
@@ -75,6 +76,62 @@ void main() {
     return (ctrl, midi);
   }
 
+  for (final variant in Adi2Variant.values) {
+    test(
+      'Round 44 ${variant.name}: guard single and batch MIDI writes',
+      () async {
+        final (ctrl, midi) = await connected(variant);
+        final before = ctrl.value(Adi2Addr.ph12, OutIdx.loopback);
+        for (var raw = 0; raw <= (variant.hasInput ? 9 : 3); raw++) {
+          ctrl.set(Adi2Addr.ph12, OutIdx.loopback, raw);
+          ctrl.setMany([Adi2Param(Adi2Addr.ph12, OutIdx.loopback, raw)]);
+        }
+        if (variant.isDac) {
+          // The DAC still accepts its one shared value through this address.
+          expect(midi.messages, isNotEmpty);
+          expect(ctrl.value(Adi2Addr.line, OutIdx.loopback), 3);
+        } else {
+          expect(midi.messages, isEmpty);
+          expect(ctrl.value(Adi2Addr.ph12, OutIdx.loopback), before);
+          setLoopbackRoute(ctrl, Adi2Addr.ph12, tap: 2, pair: 0);
+          routeAnalyzerLoopback(ctrl, Adi2Addr.ph12, 2);
+          expect(midi.messages, isEmpty);
+          // Filtering a mixed batch must preserve both supported outputs.
+          ctrl.setMany(const [
+            Adi2Param(Adi2Addr.line, OutIdx.loopback, 2),
+            Adi2Param(Adi2Addr.ph12, OutIdx.loopback, 9),
+            Adi2Param(Adi2Addr.ph34, OutIdx.loopback, 5),
+          ]);
+          expect(midi.messages.expand((m) => m), const [
+            Adi2Param(Adi2Addr.line, OutIdx.loopback, 2),
+            Adi2Param(Adi2Addr.ph34, OutIdx.loopback, 5),
+          ]);
+          expect(ctrl.value(Adi2Addr.ph12, OutIdx.loopback), before);
+        }
+      },
+    );
+
+    test(
+      'Round 44 ${variant.name}: old offline values cannot write Phones',
+      () async {
+        final (ctrl, midi) = await connected(variant);
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          'offline_${variant.name}',
+          jsonEncode({'${Adi2Addr.ph12 << 8 | OutIdx.loopback}': 3}),
+        );
+        final count = await ctrl.transferOffline();
+        expect(count, variant.isDac ? 1 : 0);
+        expect(midi.messages.length, variant.isDac ? 1 : 0);
+        await ctrl.startOffline(variant);
+        expect(
+          ctrl.value(Adi2Addr.ph12, OutIdx.loopback),
+          variant.isDac ? 3 : isNull,
+        );
+      },
+    );
+  }
+
   testWidgets('DAC one selection reads MIDI values and sends one parameter', (
     tester,
   ) async {
@@ -130,15 +187,12 @@ void main() {
         (tester) async {
           AppLang.instance.language = language;
           final (ctrl, midi) = await connected(variant);
-          final occupiedAddress = variant == Adi2Variant.pro
-              ? Adi2Addr.ph34
-              : Adi2Addr.ph12;
-          final occupiedName = variant == Adi2Variant.pro
-              ? 'Phones 3/4'
-              : 'Phones 1/2';
+          // Round 44: Phones 1/2 is never a loopback source on Pro/2-4.
+          const occupiedAddress = Adi2Addr.ph34;
+          const occupiedName = 'Phones 3/4';
           midi.reply(
             ctrl.model!,
-            variant == Adi2Variant.pro ? [1, 0, 5] : [1, 5, 9],
+            [1, 9, 5], // A stale Phones 1/2 readback must be ignored.
           );
           await tester.pumpWidget(
             MaterialApp(
@@ -191,10 +245,7 @@ void main() {
             ),
             findsOneWidget,
           );
-          expect(
-            ctrl.value(Adi2Addr.ph34, OutIdx.loopback),
-            variant == Adi2Variant.pro ? 0 : 9,
-          );
+          expect(ctrl.value(Adi2Addr.ph34, OutIdx.loopback), 0);
           await tester.pumpWidget(const SizedBox());
           await tester.pump(const Duration(milliseconds: 401));
         },

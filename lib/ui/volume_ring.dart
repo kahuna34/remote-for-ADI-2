@@ -6,6 +6,8 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import 'meter_value_field.dart';
+
 import '../l10n/l10n.dart';
 import 'theme.dart';
 import 'responsive_layout.dart';
@@ -15,6 +17,9 @@ const double _sweep = 270;
 
 /// Sichtbare Höhe relativ zur Breite (Bogenenden + Beschriftung).
 const double _heightRatio = 0.83;
+
+/// Höhe des Rings im Verhältnis zur Breite.
+const double volumeRingHeightRatio = _heightRatio;
 
 /// Lautstärke (dB) -> Anteil 0..1 auf dem Bogen. Unterhalb von −90 dB wird
 /// gestaucht, damit der praktisch genutzte Bereich Platz bekommt.
@@ -37,7 +42,8 @@ class VolumeRing extends StatefulWidget {
     required this.muted,
     required this.enabled,
     required this.onChanged,
-    required this.onRelease,
+    this.onRelease,
+    this.onCancel,
     this.levelText,
   });
 
@@ -47,7 +53,8 @@ class VolumeRing extends StatefulWidget {
   final bool muted;
   final bool enabled;
   final ValueChanged<double> onChanged; // gewünschte dB (0,5er Raster)
-  final VoidCallback onRelease;
+  final VoidCallback? onRelease;
+  final VoidCallback? onCancel;
 
   /// Ausgangspegel in dBu (z. B. "RCA +2,0 dBu   XLR +8,0 dBu").
   final String? levelText;
@@ -101,7 +108,14 @@ class _VolumeRingState extends State<VolumeRing> {
   void _end() {
     if (_prevAngle == null) return;
     _prevAngle = null;
-    widget.onRelease();
+    // Explicit dragging commits the target; the controller finishes its ramp.
+    widget.onRelease?.call();
+  }
+
+  void _cancel() {
+    if (_prevAngle == null) return;
+    _prevAngle = null;
+    widget.onCancel?.call();
   }
 
   @override
@@ -132,7 +146,7 @@ class _VolumeRingState extends State<VolumeRing> {
                         ..onStart = ((d) => _start(d.localPosition))
                         ..onUpdate = ((d) => _update(d.localPosition))
                         ..onEnd = ((_) => _end())
-                        ..onCancel = _end,
+                        ..onCancel = _cancel,
                     ),
                   }
                 : const {},
@@ -157,14 +171,19 @@ class _VolumeRingState extends State<VolumeRing> {
                       child: Center(
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
-                          child: Text(
-                            widget.muted ? tr('Mute') : _fmt(widget.actualDb),
-                            style: ts(
-                              side * (isTablet(context) ? 0.19 : 0.17),
-                              weight: 300,
-                              width: 112,
-                              color: widget.muted ? Palette.red : Palette.text,
-                              spacing: -1,
+                          child: MeterValueField(
+                            samples: ['−199,9', '+199,9', tr('Mute')],
+                            child: Text(
+                              widget.muted ? tr('Mute') : _fmt(widget.actualDb),
+                              style: ts(
+                                side * (isTablet(context) ? 0.19 : 0.17),
+                                weight: 300,
+                                width: 112,
+                                color: widget.muted
+                                    ? Palette.red
+                                    : Palette.text,
+                                spacing: -1,
+                              ),
                             ),
                           ),
                         ),
@@ -197,14 +216,22 @@ class _VolumeRingState extends State<VolumeRing> {
                             if (widget.levelText != null && !widget.muted)
                               Padding(
                                 padding: const EdgeInsets.only(top: 4),
-                                child: Text(
-                                  widget.levelText!,
-                                  textAlign: TextAlign.center,
-                                  style: ts(
-                                    (13 * ringScale(side)).clamp(11.5, 13.0),
-                                    weight: 600,
-                                    color: Palette.amber,
-                                    narrow: true,
+                                child: MeterValueField(
+                                  samples: widget.levelText!.contains('\n')
+                                      ? const [
+                                          'RCA -199,9 dBu\nXLR -199,9 dBu',
+                                          'RCA +199,9 dBu\nXLR +199,9 dBu',
+                                        ]
+                                      : const ['-199,9 dBu', '+199,9 dBu'],
+                                  child: Text(
+                                    widget.levelText!,
+                                    textAlign: TextAlign.center,
+                                    style: ts(
+                                      (13 * ringScale(side)).clamp(11.5, 13.0),
+                                      weight: 600,
+                                      color: Palette.amber,
+                                      narrow: true,
+                                    ),
                                   ),
                                 ),
                               ),

@@ -1,3 +1,7 @@
+import 'support/desktop_typography.dart';
+
+import 'package:adi2_remote/app_settings.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -92,6 +96,7 @@ class _Controller extends Adi2Controller {
 }
 
 void main() {
+  setUpAll(loadDesktopFonts);
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
@@ -446,46 +451,58 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
-  testWidgets(
-    'Desktop header opens the connection choice',
-    (tester) async {
-      tester.view.physicalSize = const Size(640, 800);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final windows = _Windows();
-      addTearDown(windows.dispose);
-      final host = _Host();
-      final ctrl = _Controller(host);
-      final np = NowPlaying(hostOnly: true);
-      addTearDown(np.dispose);
-      await ctrl.start();
-      host.packets.add(
-        buildSetParams(0x72, [const Adi2Param(3, OutIdx.volume, -500)]).single
-          ..[5] = Adi2Cmd.paramsToRemote,
-      );
-      await tester.pumpWidget(
-        MaterialApp(
-          home: HomePage(ctrl: ctrl, np: np),
-        ),
-      );
-      final badge = find.byKey(const ValueKey('desktop-host-choice'));
-      expect(badge, findsOneWidget);
-      expect(find.byKey(const ValueKey('host-badge')), findsOneWidget);
-      await tester.tap(badge);
-      await tester.pumpAndSettle();
-      expect(find.byType(HostConnectPage), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-      ctrl.dispose();
-      await tester.pump(const Duration(seconds: 1));
-    },
-    variant: TargetPlatformVariant({
-      TargetPlatform.linux,
-      TargetPlatform.macOS,
-      TargetPlatform.windows,
-    }),
-  );
+  for (final desktopDesign in [false, true]) {
+    testWidgets(
+      'Header opens the connection choice (${desktopDesign ? 'Desktop' : 'Smart'} Design)',
+      (tester) async {
+        await AppSettings.instance.setDesktopDesign(desktopDesign);
+        addTearDown(() => AppSettings.instance.setDesktopDesign(true));
+        tester.view.physicalSize = desktopDesign
+            ? const Size(1440, 900)
+            : const Size(640, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final windows = _Windows();
+        addTearDown(windows.dispose);
+        final host = _Host();
+        final ctrl = _Controller(host);
+        final np = NowPlaying(hostOnly: true);
+        addTearDown(np.dispose);
+        await ctrl.start();
+        host.packets.add(
+          buildSetParams(0x72, [const Adi2Param(3, OutIdx.volume, -500)]).single
+            ..[5] = Adi2Cmd.paramsToRemote,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: HomePage(ctrl: ctrl, np: np),
+          ),
+        );
+        final badge = find.byKey(const ValueKey('desktop-host-choice'));
+        expect(badge, findsOneWidget);
+        expect(find.byKey(const ValueKey('host-badge')), findsOneWidget);
+        await tester.tap(badge);
+        await tester.pumpAndSettle();
+        expect(find.byType(HostConnectPage), findsOneWidget);
+        expect(
+          ModalRoute.of(tester.element(find.byType(HostConnectPage))),
+          desktopDesign
+              ? isA<DialogRoute<void>>()
+              : isA<MaterialPageRoute<void>>(),
+        );
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+        ctrl.dispose();
+        await tester.pump(const Duration(seconds: 1));
+      },
+      variant: TargetPlatformVariant({
+        TargetPlatform.linux,
+        TargetPlatform.macOS,
+        TargetPlatform.windows,
+      }),
+    );
+  }
 
   test('Kein ADI-2 am eingebauten Host: stille Neuversuche ohne Springen der Anzeige', () async {
     final host = _Host()..missing = true;

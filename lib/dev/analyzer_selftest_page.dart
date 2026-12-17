@@ -118,7 +118,7 @@ class _AnalyzerSelfTestPageState extends State<AnalyzerSelfTestPage>
           child: Text(
             'Kopfhörer abnehmen. Andere Audiowiedergabe vorher beenden.\n\n'
             'Alle Ausgänge werden vor dem Test stummgeschaltet. Der gewählte Ausgang wird auf USB 1/2 und pre FX → USB 1/2 gestellt. '
-            'Die App spielt Sinustöne mit -20 dBFS für alle 206 Bänder (1/3, 1/6, 1/12 Oktave). Dauer etwa 3–5 Minuten.\n\n'
+            'Die App spielt Sinustöne mit -20 dBFS für alle 220 Frequenzbänder (1/3, 1/6, 1/12 Oktave; ohne DC). Dauer etwa 3–5 Minuten.\n\n'
             'Falls pre FX bei Mute kein Signal liefert, wird post FX mit höchstens -100 dB Lautstärke geprüft. Dabei wird nur der gewählte Ausgang entstummt. '
             'Effekte können dieses Ergebnis beeinflussen; der Fallback wird im Bericht markiert.\n\n'
             'Abbruch und App-Hintergrund stoppen den Test und stellen Mute, Lautstärke, Quelle und Loopback wieder her. '
@@ -379,7 +379,7 @@ class _AnalyzerSelfTestPageState extends State<AnalyzerSelfTestPage>
                             ),
                             DataCell(
                               Text(
-                                '${r.count - s.results.where((v) => v.resolution == r).length}',
+                                '${r.count - 1 - s.results.where((v) => v.resolution == r).length}',
                               ),
                             ),
                           ],

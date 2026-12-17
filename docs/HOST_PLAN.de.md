@@ -1,6 +1,6 @@
 # Computer-Steuerung: Host und Linux
 
-Version **1.3.0 (10)** · [English](HOST_PLAN.md) · [Benutzerhandbuch](BENUTZERHANDBUCH.md#steuerung-über-einen-computer-host)
+Version **1.4.0 (12)** · [English](HOST_PLAN.md) · [Benutzerhandbuch](BENUTZERHANDBUCH.md#steuerung-über-einen-computer-host)
 
 **Remote for ADI-2 Host** auf Mac und Windows bietet Gerätesteuerung am Computer sowie WLAN-Steuerung von Smartphones, Tablets und anderen Computern. **Remote for ADI-2** unter Linux vereint dieselbe Oberfläche und den Host in einem AppImage.
 
@@ -16,9 +16,9 @@ Auch ein Computer kann unter **Über Host verbinden** einen anderen Rechner wäh
 
 ## Analyzer und Player
 
-Der Host nimmt ADI-2-USB-Kanäle 1/2 nur bei sichtbarem Analyzer auf und speichert kein Audio. Für den Vergleich mit dem Gerätedisplay Loopback **post FX** verwenden; **post −6 dB** zeigt 6 dB weniger. Lokale Desktop-Oberflächen bieten 30/60 fps, Standard 30.
+Der Host nimmt das gewählte ADI-2-USB-Paar nur bei sichtbarem Analyzer auf und speichert kein Audio. Für den Vergleich mit dem Gerätedisplay Loopback **post FX** verwenden; **post −6 dB** zeigt 6 dB weniger. Lokale Desktop-Oberflächen bieten 30/60 fps, Standard 30.
 
-Am Mac die Mikrofonberechtigung für die USB-Aufnahme erlauben. Windows benötigt Mikrofonzugriff für Desktop-Apps. Die Linux-Aufnahme nutzt PipeWire/PulseAudio, ist bitgenau und benötigt keine Kalibrierung. Der Testsignal-Generator steht nur unter Linux mit lokalem ADI-2 bereit.
+Am Mac die Mikrofonberechtigung für die USB-Aufnahme erlauben. Windows benötigt Mikrofonzugriff für Desktop-Apps. Die Linux-Aufnahme nutzt PipeWire/PulseAudio, ist bitgenau und benötigt keine Kalibrierung.
 
 Der Mac-Player unterstützt laufende Music- und Spotify-Instanzen und benötigt die Automatisierungsfreigabe. Windows nutzt aktive Mediensitzungen, Linux MPRIS. Metadaten, Cover und Bedienmöglichkeiten hängen vom Player ab.
 

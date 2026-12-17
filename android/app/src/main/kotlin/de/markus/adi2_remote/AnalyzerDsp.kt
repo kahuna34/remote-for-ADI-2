@@ -2,7 +2,10 @@ package de.markus.adi2_remote
 
 import kotlin.math.*
 
-/** Independent 60 Hz filter-bank/meter frames and 75%-overlapped multiresolution FFTs. */
+/** Independent 60 Hz filter-bank/meter frames and 75%-overlapped multiresolution FFTs.
+ * Raw levels include the separate DC lowpass and 16 Hz bandpass and all bands from the current bank;
+ * display ballistics (including RME power smoothing) are shared Dart code.
+ */
 internal class AnalyzerDsp(private val rate: Int, bandsPerOctave: Int = 3) {
     private val fastSize = generateSequence(2048) { it * 2 }.first { rate.toDouble() / it <= 48000.0 / 2048 }
     private val fast = AnalyzerFft(rate, fastSize)

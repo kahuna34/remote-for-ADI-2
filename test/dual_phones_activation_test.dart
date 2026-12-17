@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:adi2_remote/device/adi2_controller.dart';
 import 'package:adi2_remote/device/backup.dart';
+import 'package:adi2_remote/device/setup_file.dart';
 import 'package:adi2_remote/protocol/adi2_codec.dart';
 import 'package:adi2_remote/protocol/adi2_params.dart';
 import 'package:flutter/foundation.dart';
@@ -89,6 +90,55 @@ void main() {
     midi.writes.clear();
     return (c, midi);
   }
+
+  test(
+    'Round 26 setup capture reads device state without EQ preset slots',
+    () async {
+      final (c, midi) = await connect();
+      addTearDown(c.dispose);
+      final snapshot = await c.createSetupFile('Current device');
+      expect(snapshot, isNotNull);
+      expect(snapshot!.name, 'Current device');
+      expect(snapshot.variant, 'pro');
+      // The device reports -2 dB, whereas the old app cache contained -22 dB.
+      expect(snapshot.values[Adi2Addr.ph12 << 8 | OutIdx.volume], -20);
+      expect(
+        snapshot.values.keys.any(
+          (key) =>
+              key >> 8 == Adi2Addr.presetEqL || key >> 8 == Adi2Addr.presetEqR,
+        ),
+        isFalse,
+      );
+      expect(midi.writes, isEmpty);
+    },
+  );
+
+  test(
+    'Round 26 setup load skips louder volume and rejects mismatched variant',
+    () async {
+      final (c, midi) = await connect();
+      addTearDown(c.dispose);
+      Adi2SetupFile setup(String variant, int volume) => Adi2SetupFile(
+        name: 'Imported',
+        variant: variant,
+        created: DateTime(2026),
+        values: {Adi2Addr.ph12 << 8 | OutIdx.volume: volume},
+      );
+      await expectLater(
+        c.restoreSetupFile(setup('dac', -500)),
+        throwsFormatException,
+      );
+      expect(midi.writes, isEmpty);
+      await c.restoreSetupFile(setup('pro', 0));
+      expect(midi.writes.where((p) => p.index == OutIdx.volume), isEmpty);
+      await c.restoreSetupFile(setup('pro', -400));
+      expect(
+        midi.writes.where((p) => p.index == OutIdx.volume).map((p) => p.value),
+        [-400],
+      );
+      await Future<void>.delayed(const Duration(seconds: 3));
+    },
+  );
 
   void expectMutedActivation(List<Adi2Param> writes) {
     final i = writes.indexOf(dual);

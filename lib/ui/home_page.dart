@@ -1,5 +1,21 @@
+import 'clip_indicator.dart';
+import 'host_device_choice.dart';
+import 'host_device_start_page.dart';
+import 'meter_value_field.dart';
+import 'riaa_section.dart';
+import 'desktop/desktop_sync_data.dart';
+import 'desktop/desktop_popup.dart';
+import 'desktop/desktop_device_choice.dart';
+import '../desktop/desktop_host_actions.dart';
+import 'desktop/desktop_design_switch.dart';
+import 'desktop/desktop_widgets.dart';
+import 'desktop/desktop_meter.dart';
+import 'desktop/desktop_level_data.dart';
+import 'protection_page.dart';
 import '../desktop/desktop_windows.dart';
 import '../desktop/host_interface.dart';
+import '../desktop/browser_interface.dart';
+import 'desktop/desktop_autostart_setting.dart';
 
 import 'dart:math' as math;
 import 'dart:async';
@@ -9,8 +25,10 @@ import '../update/app_updates.dart';
 import '../update/open_update.dart';
 
 import '../analyzer/analyzer_controller.dart';
+import '../analyzer/analyzer_dsp.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../l10n/l10n.dart';
 import '../store_build.dart';
@@ -20,10 +38,11 @@ import '../device/volume_keys.dart';
 import '../device/supported_models.dart';
 import '../protocol/adi2_codec.dart';
 import '../protocol/adi2_params.dart';
+import '../protocol/usb_record_channels.dart';
 import '../app_settings.dart';
 import 'app_settings_page.dart';
 import 'host_connect_page.dart';
-import 'backup_page.dart';
+import 'backup_page.dart' if (dart.library.js_interop) 'backup_page_web.dart';
 import 'setups_page.dart';
 import 'device_setup_section.dart';
 import 'loopback_section.dart';
@@ -31,13 +50,22 @@ import 'eq_page.dart';
 import 'outputs_page.dart';
 import 'param_tile.dart';
 import 'player_bar.dart';
+import 'player_window_view.dart';
 import '../media/now_playing.dart';
 import '../media/player_source.dart';
 import 'theme.dart';
 import '../analyzer/header_content.dart';
 import 'analyzer_panel.dart';
+import 'analyzer_controls.dart';
+import 'update_settings.dart';
 import 'responsive_layout.dart';
 import 'header_swipe.dart';
+
+part 'desktop/desktop_shell.dart';
+part 'desktop/desktop_header.dart';
+part 'desktop/desktop_settings_menu.dart';
+part 'desktop/desktop_pages.dart';
+part 'desktop/desktop_input_levels.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
@@ -62,9 +90,11 @@ class HomeHeaderRow extends StatelessWidget {
     required this.title,
     required this.actions,
     this.badge,
+    this.extraHeight = 0,
   });
   final Widget title, actions;
   final Widget? badge;
+  final double extraHeight;
 
   @override
   Widget build(BuildContext context) {
@@ -78,8 +108,8 @@ class HomeHeaderRow extends StatelessWidget {
       );
     }
     final height = math.max(
-      56.0,
-      MediaQuery.textScalerOf(context).scale(44) + 12,
+      56.0 + extraHeight,
+      MediaQuery.textScalerOf(context).scale(44) + 12 + extraHeight,
     );
     return SizedBox(
       height: height,
@@ -148,7 +178,7 @@ Widget? connectionBadge(Adi2Controller controller) =>
 
 /// Langdruck auf „HOST“: Host anzeigen, Kopplung entfernen, Hosts verwalten.
 Future<void> showHostMenu(BuildContext context, Adi2Controller c) =>
-    showModalBottomSheet<void>(
+    showDesktopPopup<void>(
       context: context,
       showDragHandle: true,
       builder: (sheet) => SafeArea(
@@ -169,7 +199,7 @@ Future<void> showHostMenu(BuildContext context, Adi2Controller c) =>
               ),
               onTap: () async {
                 final id = c.hostId;
-                final ok = await showDialog<bool>(
+                final ok = await showDesktopDialog<bool>(
                   context: sheet,
                   builder: (d) => AlertDialog(
                     title: Text(tr('Kopplung entfernen?')),
@@ -223,12 +253,7 @@ Future<void> showHostMenu(BuildContext context, Adi2Controller c) =>
               title: Text(tr('Hosts verwalten…')),
               onTap: () {
                 Navigator.pop(sheet);
-                Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(
-                    builder: (_) => HostConnectPage(ctrl: c),
-                  ),
-                );
+                showHostConnect(context, c);
               },
             ),
           ],
@@ -338,7 +363,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         !_announcedUpdates.add(result.version!)) {
       return;
     }
-    showDialog<void>(
+    showDesktopDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => AlertDialog(
@@ -440,11 +465,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return ListenableBuilder(
       listenable: Listenable.merge([
         widget.ctrl,
+        widget.ctrl.host,
         AppSettings.instance,
         widget.np,
       ]),
       builder: (context, _) {
         final c = widget.ctrl;
+        if (c.viaHost && c.host.connected && c.host.needsDeviceSelection) {
+          return HostDeviceStartPage(
+            host: c.host,
+            desktop: (kIsWeb && browserUsesDesktopInterface) ||
+                (hostHasInterface &&
+                    c.embeddedHost &&
+                    AppSettings.instance.desktopDesign),
+          );
+        }
+        // Desktop-Design: immer die Desktop-Oberfläche, auch in kleinen
+        // Fenstern (gleichmäßig skaliert, siehe DesktopCompactScale).
+        if ((kIsWeb && browserUsesDesktopInterface) ||
+            (hostHasInterface &&
+                c.embeddedHost &&
+                AppSettings.instance.desktopDesign)) {
+          return _DesktopShell(ctrl: c, np: widget.np, analyzer: _analyzer);
+        }
         if (!c.hasDeviceDisplay || c.variant == null) {
           _tab = null;
           return ConnectPage(ctrl: c, np: widget.np);
@@ -470,9 +513,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final headerOutput = _headerOutput()!;
         final headerLayout = layout.pageFor(headerOutput);
         final playerVisible = playerIsVisible(widget.np, c);
-        final header = easy
+        final requestedHeader = easy
             ? headerLayout.headerContent
             : settings.headerContent;
+        final header = kIsWeb && requestedHeader == HeaderContent.player
+            ? HeaderContent.status
+            : requestedHeader;
         final showStatus = easy ? headerLayout.showStatus : settings.showStatus;
         final hasMainHeader =
             header == HeaderContent.analyzer ||
@@ -578,6 +624,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               padding: const EdgeInsets.fromLTRB(20, 12, 12, 8),
               child: HomeHeaderRow(
                 badge: connectionBadge(c),
+                extraHeight: hostHasInterface && c.embeddedHost ? 28 : 0,
                 title: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -611,6 +658,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         ),
                       ],
                     ),
+                    if (hostHasInterface && c.embeddedHost)
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: DesktopDesignSwitch(ctrl: c),
+                      ),
                     const SizedBox(height: 2),
                     Row(
                       children: [
@@ -633,8 +685,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           child: Text(
                             c.offline
                                 ? tr('Kein Gerät verbunden')
+                                : c.viaHost &&
+                                      c.host.connected &&
+                                      !c.host.deviceConnected
+                                ? tr('Getrennt')
                                 : c.hostReconnecting
                                 ? tr('Verbinde neu …')
+                                : c.usbClockWarning
+                                ? tr('USB stumm: Clock nicht intern')
                                 : c.viaHost
                                 ? trf('Verbunden über Host{rate}', {
                                     'rate': connectionRate,
@@ -647,7 +705,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             style: ts(
                               13,
                               weight: 500,
-                              color: c.offline ? Palette.red : Palette.muted,
+                              color: c.offline
+                                  ? Palette.red
+                                  : c.usbClockWarning
+                                  ? Palette.amber
+                                  : Palette.muted,
                               narrow: true,
                             ),
                           ),
@@ -659,12 +721,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 actions: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    if (c.viaHost && !c.usesLocalHost)
+                      HostDeviceChoice(host: c.host),
                     if (windows != null) ...[
                       IconButton(
                         key: const ValueKey('desktop-compact-toggle'),
                         tooltip: settings.linuxCompact
                             ? tr('Desktop-Ansicht')
-                            : tr('Kompakte Ansicht'),
+                            : tr('Kompakt'),
                         icon: Icon(
                           settings.linuxCompact
                               ? Icons.desktop_windows_outlined
@@ -707,12 +771,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           borderRadius: BorderRadius.circular(8),
                           onTap: () {
                             c.stopAllVolumeRamps();
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute<void>(
-                                builder: (_) => HostConnectPage(ctrl: c),
-                              ),
-                            );
+                            showHostConnect(context, c);
                           },
                           child: Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -723,30 +782,38 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     if (c.viaHost && !c.embeddedHost)
                       Padding(
                         padding: const EdgeInsets.only(left: 6),
-                        child: GestureDetector(
-                          key: const ValueKey('host-badge-menu'),
-                          onLongPress: () => showHostMenu(context, c),
-                          onTap: () => ScaffoldMessenger.of(context)
-                            ..hideCurrentSnackBar()
-                            ..showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  tr('Gedrückt halten öffnet das Host-Menü.'),
+                        child: kIsWeb
+                            ? const HostBadge(client: true)
+                            : GestureDetector(
+                                key: const ValueKey('host-badge-menu'),
+                                onLongPress: () => showHostMenu(context, c),
+                                onTap: hostHasInterface
+                                    ? () => showHostMenu(context, c)
+                                    : () => ScaffoldMessenger.of(context)
+                                        ..hideCurrentSnackBar()
+                                        ..showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              tr(
+                                                'Gedrückt halten öffnet das Host-Menü.',
+                                              ),
+                                            ),
+                                            duration: const Duration(
+                                              seconds: 2,
+                                            ),
+                                          ),
+                                        ),
+                                child: Opacity(
+                                  opacity: c.hostReconnecting ? 0.5 : 1,
+                                  child: const HostBadge(client: true),
                                 ),
-                                duration: const Duration(seconds: 2),
                               ),
-                            ),
-                          child: Opacity(
-                            opacity: c.hostReconnecting ? 0.5 : 1,
-                            child: const HostBadge(client: true),
-                          ),
-                        ),
                       ),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 6),
                       child: SizedBox(
                         height: 44,
-                        child: FilterChip(
+                        child: designFilterChip(
                           materialTapTargetSize:
                               MaterialTapTargetSize.shrinkWrap,
                           key: const ValueKey('easy-switch'),
@@ -782,21 +849,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     _RoundIcon(
                       icon: Icons.settings_outlined,
                       tooltip: tr('App'),
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) =>
-                              AppSettingsPage(ctrl: c, np: widget.np),
-                        ),
-                      ),
+                      onTap: () =>
+                          showAppSettings(context, ctrl: c, np: widget.np),
                     ),
                     const SizedBox(width: 8),
                     c.offline
                         ? Material(
                             color: Palette.surf,
-                            shape: const StadiumBorder(),
+                            shape: usesDesktopPopups
+                                ? RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(6),
+                                  )
+                                : const StadiumBorder(),
                             child: InkWell(
-                              customBorder: const StadiumBorder(),
+                              customBorder: usesDesktopPopups
+                                  ? RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(6),
+                                    )
+                                  : const StadiumBorder(),
                               onTap: c.leaveOffline,
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
@@ -1004,7 +1074,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final windows = ctrl.embeddedHost
         ? DesktopWindowScope.maybeOf(context)
         : null;
-    final selected = AppSettings.instance.tabletExtraContent;
+    final selected =
+        kIsWeb &&
+            AppSettings.instance.tabletExtraContent == TabletExtraContent.player
+        ? TabletExtraContent.eq
+        : AppSettings.instance.tabletExtraContent;
     final title = outputs.firstWhere((o) => o.address == output).name;
     return Column(
       key: const ValueKey('tablet-extra-area'),
@@ -1034,7 +1108,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       tr('Status'),
                       Icons.info_outline,
                     ),
-                    (TabletExtraContent.player, tr('Player'), Icons.music_note),
+                    if (!kIsWeb)
+                      (
+                        TabletExtraContent.player,
+                        tr('Player'),
+                        Icons.music_note,
+                      ),
                   ])
                     Expanded(
                       child: Padding(
@@ -1121,6 +1200,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       np: widget.np,
                     ),
             TabletExtraContent.status => StatusPage(ctrl: ctrl),
+            // Host: Player auf voller Höhe mit großem Cover.
+            TabletExtraContent.player when ctrl.embeddedHost =>
+              PlayerWindowView(controller: ctrl),
             TabletExtraContent.player => ListView(
               children: [
                 PlayerBar(
@@ -1146,13 +1228,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 // ---------------------------------------------------------------------------
 
 class ConnectPage extends StatelessWidget {
-  const ConnectPage({super.key, required this.ctrl, this.np});
+  const ConnectPage({super.key, required this.ctrl, this.np, this.analyzer});
   final Adi2Controller ctrl;
   final NowPlaying? np;
+  final AnalyzerController? analyzer;
 
   @override
   Widget build(BuildContext context) {
     final c = ctrl;
+    if (kIsWeb) return HostConnectPage(ctrl: c);
     final families = <DeviceFamily, List<SupportedModel>>{};
     for (final model in supportedModels) {
       families.putIfAbsent(model.family, () => []).add(model);
@@ -1167,6 +1251,8 @@ class ConnectPage extends StatelessWidget {
                 ? 'ADI-2'
                 : trf('Host {name}', {'name': c.pendingHostName!})),
       }),
+      ConnState.waitingForDevice when c.viaHost && !c.host.deviceConnected =>
+        tr('Getrennt'),
       ConnState.waitingForDevice => trf('Warte auf Antwort von {name} …', {
         'name': c.device?.name,
       }),
@@ -1176,16 +1262,22 @@ class ConnectPage extends StatelessWidget {
     };
     return Scaffold(
       appBar: AppBar(
-        title: Text(tr('Remote for ADI-2')),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(tr('Remote for ADI-2')),
+            if (hostHasInterface &&
+                c.embeddedHost &&
+                !AppSettings.instance.desktopDesign)
+              DesktopDesignSwitch(ctrl: c),
+          ],
+        ),
         actions: [
+          if (c.viaHost && !c.usesLocalHost) HostDeviceChoice(host: c.host),
           IconButton(
             icon: const Icon(Icons.settings_outlined),
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => AppSettingsPage(ctrl: c, np: np),
-              ),
-            ),
+            onPressed: () =>
+                showAppSettings(context, ctrl: c, np: np, analyzer: analyzer),
           ),
         ],
       ),
@@ -1238,7 +1330,7 @@ class ConnectPage extends StatelessWidget {
                             iconSize: 18,
                             textStyle: ts(13, weight: 600),
                           ),
-                          onPressed: () => showModalBottomSheet<void>(
+                          onPressed: () => showDesktopPopup<void>(
                             context: context,
                             isScrollControlled: true,
                             useSafeArea: true,
@@ -1299,12 +1391,7 @@ class ConnectPage extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8),
                   child: OutlinedButton.icon(
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => HostConnectPage(ctrl: c),
-                      ),
-                    ),
+                    onPressed: () => showHostConnect(context, c),
                     icon: const Icon(Icons.wifi),
                     label: Text(tr('Über Host verbinden')),
                   ),
@@ -1530,11 +1617,21 @@ class _ConnectionHelp extends StatelessWidget {
 // ---------------------------------------------------------------------------
 
 class InputPage extends StatelessWidget {
-  const InputPage({super.key, required this.ctrl});
+  const InputPage({
+    super.key,
+    required this.ctrl,
+    this.desktop = false,
+    this.onEq,
+    this.desktopAnalyzer,
+  });
+  final bool desktop;
+  final VoidCallback? onEq;
+  final AnalyzerController? desktopAnalyzer;
   final Adi2Controller ctrl;
 
   @override
   Widget build(BuildContext context) {
+    if (desktop) return _desktopInputs(context, ctrl, onEq, desktopAnalyzer);
     final v = ctrl.variant!;
     return AdaptivePageList(
       children: [
@@ -1560,21 +1657,38 @@ class InputPage extends StatelessWidget {
         ),
         const Divider(),
         for (final d in inputParams(v))
-          ParamTile(
-            ctrl: ctrl,
-            address: Adi2Addr.input,
-            def: d,
-            formatOverride: (v == Adi2Variant.pro4ex && d.index == 1)
-                ? (raw) => tr(exInputRef[(raw + 6).clamp(0, 10)])
-                : null,
-          ),
+          if (v.isPro4 && d.index == 11)
+            RiaaSection(
+              ctrl: ctrl,
+              children: [
+                for (final r in inputParams(v))
+                  if (r.index == 11 || r.index == 12)
+                    ParamTile(ctrl: ctrl, address: Adi2Addr.input, def: r),
+              ],
+            )
+          else if (!v.isPro4 || d.index != 12)
+            ParamTile(
+              ctrl: ctrl,
+              address: Adi2Addr.input,
+              def: d,
+              formatOverride: (v == Adi2Variant.pro4ex && d.index == 1)
+                  ? (raw) => tr(exInputRef[(raw + 6).clamp(0, 10)])
+                  : null,
+            ),
       ],
     );
   }
 }
 
 class DevicePage extends StatefulWidget {
-  const DevicePage({super.key, required this.ctrl});
+  const DevicePage({
+    super.key,
+    required this.ctrl,
+    this.desktop = false,
+    this.analyzer,
+  });
+  final AnalyzerController? analyzer;
+  final bool desktop;
   final Adi2Controller ctrl;
 
   @override
@@ -1598,19 +1712,21 @@ class _DevicePageState extends State<DevicePage> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.desktop) return _desktopDevice(ctrl, widget.analyzer);
     final v = ctrl.variant!;
     return AdaptivePageList(
       children: [
-        ListTile(
-          leading: const Icon(Icons.save_outlined),
-          title: Text(tr('Backup sichern / laden')),
-          subtitle: Text(tr('Alle Einstellungen und EQ-Presets')),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => BackupPage(ctrl: ctrl)),
+        if (!kIsWeb)
+          ListTile(
+            leading: const Icon(Icons.save_outlined),
+            title: Text(tr('Backup sichern / laden')),
+            subtitle: Text(tr('Alle Einstellungen und EQ-Presets')),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => BackupPage(ctrl: ctrl)),
+            ),
           ),
-        ),
         const Divider(),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
@@ -1630,17 +1746,27 @@ class _DevicePageState extends State<DevicePage> {
 }
 
 class StatusPage extends StatelessWidget {
-  const StatusPage({super.key, required this.ctrl});
+  const StatusPage({super.key, required this.ctrl, this.desktop = false});
+  final bool desktop;
   final Adi2Controller ctrl;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: ctrl,
+    builder: (context, _) => _buildStatus(context),
+  );
+
+  Widget _buildStatus(BuildContext context) {
+    if (desktop) return _desktopStatus(context, ctrl);
     final s = ctrl.status;
     if (s == null) return Center(child: Text(tr('Warte auf Status …')));
     final v = ctrl.variant!;
-    final sr = deviceParams(v)
-        .firstWhere((d) => d.index == DevIdx.sampleRate)
-        .format(ctrl.valueOr(Adi2Addr.device, DevIdx.sampleRate, 1));
+    final rate = ctrl.value(Adi2Addr.device, DevIdx.sampleRate);
+    final sr = rate == null
+        ? '–'
+        : deviceParams(v)
+              .firstWhere((d) => d.index == DevIdx.sampleRate)
+              .format(rate);
     final mode = ctrl.value(Adi2Addr.device, 6);
     final warnings = <String>[
       if (s.overCurrentPhones1) tr('Überstrom Phones 1'),
@@ -1652,7 +1778,7 @@ class StatusPage extends StatelessWidget {
       if (s.powerFail) tr('Stromversorgung'),
     ];
     return AdaptivePageList(
-      splitAt: warnings.length + 2,
+      splitAt: warnings.length + 4,
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
       children: [
         for (final w in warnings)
@@ -1668,16 +1794,9 @@ class StatusPage extends StatelessWidget {
         _StatusSection(
           title: tr('Gerät'),
           rows: [
-            (
-              ctrl.deviceLabel,
-              RegExp(r'\((\d+)\)').firstMatch(ctrl.device?.name ?? '') == null
-                  ? ''
-                  : trf('SN {sn}', {
-                      'sn': RegExp(r'\((\d+)\)')
-                          .firstMatch(ctrl.device!.name)!
-                          .group(1),
-                    }),
-            ),
+            (tr('Modell'), ctrl.deviceLabel),
+            if (!kIsWeb && ctrl.deviceSerial != null)
+              (tr('Seriennummer'), ctrl.deviceSerial!),
             if (ctrl.adConverter case final converter?)
               (tr('AD-Wandler'), converter),
             if (ctrl.daConverter case final converter?)
@@ -1702,11 +1821,27 @@ class StatusPage extends StatelessWidget {
                                   .firstWhere((d) => d.index == 6)
                                   .format(mode))),
             ),
-            (tr('Clock'), tr(s.clockSourceName)),
-            (tr('Sample Rate'), sr),
           ],
         ),
-        _DigitalInputs(ctrl: ctrl, sr: sr),
+        _StatusSection(
+          title: tr('Clock / Sync'),
+          rows: [(tr('Clock'), tr(s.clockSourceName)), (tr('Sample Rate'), sr)],
+        ),
+        _StatusSection(
+          title: tr('USB'),
+          rows: [
+            (tr('Zustand'), s.dsdUsb ? 'DSD' : tr('PCM')),
+            if (ctrl.usbMultichannel case final multi?)
+              (tr('USB-Modus'), tr(multi ? 'Mehrkanal' : 'Stereo')),
+          ],
+          footer: ctrl.usbClockWarning
+              ? Text(
+                  tr('USB stumm: Clock nicht intern'),
+                  style: ts(13, color: Palette.amber),
+                )
+              : null,
+        ),
+        _DigitalInputs(ctrl: ctrl),
         ListenableBuilder(
           listenable: AppSettings.instance,
           builder: (context, _) => Padding(
@@ -1715,14 +1850,14 @@ class StatusPage extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(
-                    tr('Output State'),
+                    tr('Ausgänge'),
                     style: ts(14, weight: 600, color: Palette.muted),
                   ),
                 ),
                 for (final u in [false, true])
                   Padding(
                     padding: const EdgeInsets.only(left: 6),
-                    child: ChoiceChip(
+                    child: designChoiceChip(
                       label: Text(u ? 'dBu' : 'dBFS'),
                       selected: AppSettings.instance.statusInDbu == u,
                       onSelected: (_) => AppSettings.instance.setStatusInDbu(u),
@@ -1783,7 +1918,9 @@ class _StatusSection extends StatelessWidget {
               padding: const EdgeInsets.symmetric(vertical: 3),
               child: Row(
                 children: [
-                  Text(r.$1, style: ts(14, color: Palette.muted)),
+                  Expanded(
+                    child: Text(r.$1, style: ts(14, color: Palette.muted)),
+                  ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Align(
@@ -1811,7 +1948,12 @@ class _StatusSection extends StatelessWidget {
 /// Zustand eines Ausgangs wie in der State Overview des Originals:
 /// Quelle, Ref-Level, Lautstärke in dB und dBu, aktive Effekte.
 class _OutputStatus extends StatelessWidget {
-  const _OutputStatus({required this.ctrl, required this.out});
+  const _OutputStatus({
+    required this.ctrl,
+    required this.out,
+    this.desktop = false,
+  });
+  final bool desktop;
   final Adi2Controller ctrl;
   final OutputInfo out;
 
@@ -1819,8 +1961,14 @@ class _OutputStatus extends StatelessWidget {
   Widget build(BuildContext context) {
     final v = ctrl.variant!;
     final a = out.address;
-    final defs = outputParams(v, phones: out.phones, ess: ctrl.hasEss);
+    final defs = outputParams(
+      v,
+      phones: out.phones,
+      ess: ctrl.hasEss,
+      basicMode: ctrl.reportedBasicMode,
+    );
     String fmt(int idx) {
+      if (idx == OutIdx.source) return ctrl.formatOutputSource(a);
       final raw = ctrl.value(a, idx);
       if (raw == null) return '–';
       return defs.firstWhere((d) => d.index == idx).format(raw);
@@ -1849,6 +1997,32 @@ class _OutputStatus extends StatelessWidget {
       ),
       child: Text(t, style: ts(12, weight: 600, color: col)),
     );
+    final rows = [
+      if (ctrl.value(a, OutIdx.source) != null ||
+          ctrl.outputSourceFollowsLine(a))
+        (tr('Quelle'), fmt(OutIdx.source)),
+      if (v.isDac && a == Adi2Addr.line && ref != null)
+        (tr('Ref Level'), 'RCA ${_dbuS(ref)}   XLR ${_dbuS(ref + 6)}')
+      else if (refTable(v, a).length < 2 && ref != null)
+        (
+          tr('Ref Level'),
+          trf('{wert} dBu (fest)', {'wert': ref.toStringAsFixed(0)}),
+        )
+      else if (ctrl.value(a, OutIdx.refLevel) != null)
+        (tr('Ref Level'), fmt(OutIdx.refLevel)),
+      if (vol != null)
+        (
+          tr('Lautstärke'),
+          AppSettings.instance.statusInDbu && ref != null
+              ? (v.isDac && a == Adi2Addr.line
+                    ? 'RCA ${vol2((vol + ref * 10).round())}   '
+                          'XLR ${vol2((vol + ref * 10 + 60).round())} dBu'
+                    : '${vol2((vol + ref * 10).round())} dBu')
+              : '${vol2(vol)} dBFS',
+        ),
+      if (dsp.isEmpty && !desktop) (tr('DSP-Funktionen'), '–'),
+    ];
+    if (desktop) return _desktopOutputStatus(ctrl, out, rows, dsp);
     return _StatusSection(
       title: out.name,
       footer: dsp.isEmpty
@@ -1885,30 +2059,7 @@ class _OutputStatus extends StatelessWidget {
           chip(tr('Lock'), Palette.amber),
         if (ctrl.valueOr(a, OutIdx.dim, 0) != 0) chip(tr('Dim'), Palette.amber),
       ],
-      rows: [
-        if (ctrl.value(a, OutIdx.source) != null)
-          (tr('Quelle'), fmt(OutIdx.source)),
-        if (v.isDac && a == Adi2Addr.line && ref != null)
-          (tr('Ref Level'), 'RCA ${_dbuS(ref)}   XLR ${_dbuS(ref + 6)}')
-        else if (refTable(v, a).length < 2 && ref != null)
-          (
-            tr('Ref Level'),
-            trf('{wert} dBu (fest)', {'wert': ref.toStringAsFixed(0)}),
-          )
-        else if (ctrl.value(a, OutIdx.refLevel) != null)
-          (tr('Ref Level'), fmt(OutIdx.refLevel)),
-        if (vol != null)
-          (
-            tr('Lautstärke'),
-            AppSettings.instance.statusInDbu && ref != null
-                ? (v.isDac && a == Adi2Addr.line
-                      ? 'RCA ${vol2((vol + ref * 10).round())}   '
-                            'XLR ${vol2((vol + ref * 10 + 60).round())} dBu'
-                      : '${vol2((vol + ref * 10).round())} dBu')
-                : '${vol2(vol)} dBFS',
-          ),
-        if (dsp.isEmpty) (tr('DSP-Funktionen'), '–'),
-      ],
+      rows: rows,
     );
   }
 }
@@ -2001,9 +2152,8 @@ String _dbuS(double v) =>
 /// Digital Input State wie in der State Overview des Geräts:
 /// Eingang | Sync | SR | Zustand | Bit.
 class _DigitalInputs extends StatelessWidget {
-  const _DigitalInputs({required this.ctrl, required this.sr});
+  const _DigitalInputs({required this.ctrl});
   final Adi2Controller ctrl;
-  final String sr;
 
   @override
   Widget build(BuildContext context) {
@@ -2037,7 +2187,6 @@ class _DigitalInputs extends StatelessWidget {
                 !s.spdifLock ? '–' : (s.bits24Spdif ? '24' : '16'),
               ]
             : [optical ? 'SPDIF optical' : 'SPDIF coax', '– –', '–', '–', '–'],
-      ['USB', ctrl.offline ? '–' : 'conn', sr, s.dsdUsb ? 'DSD' : '2/2', ''],
     ];
     final warn = <String>[
       if (s.nonAudioSpdif) tr('SPDIF: kein Audiosignal (Non-Audio)'),
@@ -2063,7 +2212,7 @@ class _DigitalInputs extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(tr('Digitale Eingänge'), style: ts(16, weight: 600)),
+            Text(tr('Eingänge'), style: ts(16, weight: 600)),
             const SizedBox(height: 6),
             Table(
               columnWidths: const {

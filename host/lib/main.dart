@@ -1,3 +1,5 @@
+import 'package:adi2_remote/desktop/desktop_host_actions.dart';
+
 // Die kompatible API der bereits eingetragenen Desktop-Pakete hält alle
 // Fenster- und Tray-Aufrufe an einer Stelle.
 // ignore_for_file: deprecated_member_use
@@ -7,6 +9,7 @@ import 'dart:io';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:bonsoir/bonsoir.dart';
@@ -16,12 +19,11 @@ import 'package:window_manager/legacy.dart';
 import 'package:adi2_remote/host/host_protocol.dart';
 import 'package:adi2_remote/host/host_pairing.dart';
 import 'package:adi2_remote/l10n/l10n.dart';
-import 'package:adi2_remote/ui/theme.dart' show buildTheme;
+import 'package:adi2_remote/ui/theme.dart' show buildTheme, dts;
 
 import 'package:adi2_remote/update/update_check.dart';
 import 'package:adi2_remote/update/open_update.dart';
 
-import 'package:adi2_remote/analyzer/linux_test_signal.dart';
 import 'package:adi2_remote/main.dart' show Adi2RemoteApp;
 import 'package:adi2_remote/host/host_client.dart';
 import 'package:adi2_remote/app_info.dart';
@@ -40,6 +42,8 @@ import 'window_preferences.dart';
 import 'host_preferences.dart';
 
 import 'package:adi2_remote/desktop/host_interface.dart';
+import 'package:adi2_remote/desktop/desktop_autostart.dart';
+import 'package:adi2_remote/desktop/window_resize.dart';
 import 'package:adi2_remote/desktop/desktop_host_selection.dart';
 
 import 'desktop_activation.dart';
@@ -54,8 +58,21 @@ import 'package:adi2_remote/update/app_updates.dart';
 
 import 'autostart.dart';
 import 'desktop_midi.dart';
+import 'desktop_pairing_card.dart';
+import 'lan_address.dart';
+import 'browser_access.dart';
+import 'browser_pairing_controls.dart';
 import 'host_log.dart';
 import 'host_server.dart';
+import 'host_devices.dart';
+import 'device_window_routes.dart';
+
+import 'package:adi2_remote/device/adi2_controller.dart';
+
+import 'host_device_startup.dart';
+import 'desktop_device_start_page.dart';
+
+import 'package:adi2_remote/desktop/desktop_windows.dart';
 
 final _hostAppKey = GlobalKey<_HostAppState>();
 final _windowReady = Completer<void>();
@@ -64,6 +81,7 @@ DesktopInstance? _instance;
 final _surfaceUpdates = Completer<UpdateCheck>();
 bool get _usesHostUpdates => Platform.isMacOS || Platform.isWindows;
 final _hostSelection = Completer<DesktopHostSelection>();
+final _hostDevices = Completer<HostDevices>();
 String get _releaseVersion => Platform.isLinux ? appVersion : hostVersion;
 Future<HostPreferences> _preferences() async => HostPreferences(
   await SharedPreferences.getInstance(),
@@ -97,10 +115,51 @@ Future<void> main(List<String> arguments) async {
     _instance = await DesktopInstance.acquire(
       runtimeDirectory: DesktopInstance.runtimeDirectory,
       onWindowRequest: (kind, request) async {
+        if (kind == AuxiliaryWindow.device &&
+            const ['openDevice', 'switchDevice'].contains(request['method'])) {
+          final fleet = await _hostDevices.future;
+          final target = request['targetDevice'];
+          if (target is! String || !fleet.devices.containsKey(target)) {
+            throw const FormatException('Unknown window device');
+          }
+          await _windowReady.future;
+          final app = _hostAppKey.currentState!;
+          if (request['method'] == 'openDevice') {
+            await app._selectMidiDevice(target);
+            return true;
+          }
+          final window = request['windowId'];
+          if (window is! String ||
+              app._deviceRoutes.deviceFor(window) == null) {
+            throw const FormatException('Unknown device window');
+          }
+          final switched = await app._deviceRoutes.select(window, target);
+          return switched
+              ? {...fleet.local!.forDevice(target).toJson(), 'local': true}
+              : null;
+        }
         if (request['method'] == 'credentials') {
           final selection = await _hostSelection.future.timeout(
             const Duration(seconds: 15),
           );
+          final target = request['targetDevice'] as String?;
+          if (target != null) {
+            final fleet = await _hostDevices.future;
+            if (!fleet.devices.containsKey(target) || fleet.local == null) {
+              throw const FormatException('Unknown window device');
+            }
+            return {...fleet.local!.forDevice(target).toJson(), 'local': true};
+          }
+          if (selection.isLocal) {
+            final fleet = await _hostDevices.future;
+            final device = selection.current?.targetDevice ?? fleet.primaryId;
+            if (device != null) {
+              return {
+                ...selection.local.forDevice(device).toJson(),
+                'local': true,
+              };
+            }
+          }
           return selection.windowCredentials();
         }
         return windowPreferences.handle(kind, request);
@@ -144,12 +203,33 @@ Future<void> main(List<String> arguments) async {
     final device = PairedDevice.fromJson(data as Map<String, dynamic>);
     pairing.devices[device.id] = device;
   }
-  final midi = DesktopMidi();
+  final midi = DesktopMidi(
+    enumerateAll: true,
+    preferredDevice: prefs.getString('midi_device'),
+    savePreferredDevice: (key) async {
+      if (!await prefs.setString('midi_device', key)) {
+        throw StateError('MIDI preference persistence failed');
+      }
+    },
+  );
+  try {
+    await midi.detect();
+  } catch (_) {
+    /* Retry through periodic discovery. */
+  }
+  final firstDevice = midi.devices
+      .where((d) => d.id == midi.selectedDevice)
+      .firstOrNull;
+  if (firstDevice != null) {
+    midi.preferredDevice = firstDevice.key;
+    midi.pinned = true;
+  }
   final server = HostServer(
     id: id,
     name: Platform.localHostname,
     pairing: pairing,
     midi: midi,
+    analyzer: firstDevice == null ? null : deviceAnalyzer(firstDevice),
     persist: () async {
       if (!await prefs.setString(
         'paired_devices',
@@ -159,6 +239,9 @@ Future<void> main(List<String> arguments) async {
       }
     },
   );
+  if (firstDevice != null) {
+    server.describeDevice(hostDeviceId(firstDevice.key), firstDevice.label);
+  }
   HostCredentials? localHost;
   if (hostHasInterface) {
     final local = pairing.ensureLocal();
@@ -179,6 +262,16 @@ Future<void> main(List<String> arguments) async {
     // Tray-Menü zum Anzeigen des Fehlers und zum Beenden verfügbar.
     discoveryError = trf('Host-Fehler {fehler}', {'fehler': error});
     server.status = discoveryError;
+  }
+  if (prefs.getBool('browser_access') ?? false) {
+    try {
+      await server.setBrowserEnabled(
+        true,
+        secure: prefs.getBool('browser_https') ?? false,
+      );
+    } catch (_) {
+      discoveryError = tr('Browser-Zugang konnte nicht gestartet werden');
+    }
   }
   final broadcast = BonsoirBroadcast(
     printLogs: false,
@@ -212,9 +305,24 @@ Future<void> main(List<String> arguments) async {
       localHost.deviceId,
       localHost.key,
     );
+    if (server.targetId != null) {
+      localHost = localHost.forDevice(server.targetId!);
+    }
     final selection = DesktopHostSelection(localHost);
     await selection.load();
     _hostSelection.complete(selection);
+  }
+  final fleet = HostDevices(
+    server: server,
+    primary: midi,
+    local: localHost,
+    startup: HostDeviceStartup(prefs),
+  );
+  _hostDevices.complete(fleet);
+  try {
+    await fleet.refresh();
+  } catch (_) {
+    /* Discovery retries after startup. */
   }
   if (_usesHostUpdates) {
     AppUpdates.instance.useHostChecker(
@@ -231,6 +339,7 @@ Future<void> main(List<String> arguments) async {
       localHost: localHost,
       desktopSelection: hostHasInterface ? await _hostSelection.future : null,
       server: server,
+      fleet: fleet,
       midi: midi,
       broadcast: broadcast,
       discoveryError: discoveryError,
@@ -262,7 +371,12 @@ Future<void> _setupWindow() async {
       final prefs = await _preferences();
       dynamic bounds;
       try {
-        bounds = jsonDecode(prefs.getString('window_bounds') ?? 'null');
+        final fleet = await _hostDevices.future;
+        bounds = jsonDecode(
+          prefs.getString('device_${fleet.primaryId}_window_bounds') ??
+              prefs.getString('window_bounds') ??
+              'null',
+        );
       } on FormatException {
         // Fall back to the default geometry after an interrupted preferences write.
       }
@@ -296,15 +410,25 @@ class HostApp extends StatefulWidget {
   const HostApp({
     super.key,
     required this.server,
+    required this.fleet,
     required this.midi,
     required this.broadcast,
     this.discoveryError,
     this.localHost,
     this.desktopSelection,
+    this.autostart,
+    this.lanAddresses = hostLanAddresses,
+    this.tray,
+    this.window,
   });
   final HostCredentials? localHost;
   final DesktopHostSelection? desktopSelection;
+  final HostAutostart? autostart;
+  final Future<List<InternetAddress>> Function() lanAddresses;
+  final TrayManager? tray;
+  final WindowManager? window;
   final HostServer server;
+  final HostDevices fleet;
   final DesktopMidi midi;
   final BonsoirBroadcast broadcast;
   final String? discoveryError;
@@ -313,12 +437,127 @@ class HostApp extends StatefulWidget {
 }
 
 class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
-  late final DesktopAuxiliaryWindows? _desktopWindows =
+  TrayManager get _tray => widget.tray ?? trayManager;
+  WindowManager get _window => widget.window ?? windowManager;
+  late DesktopAuxiliaryWindows? _desktopWindows =
       hostHasInterface && widget.localHost != null
       ? DesktopAuxiliaryWindows()
       : null;
+  final _deviceWindows = <String, DesktopAuxiliaryWindows>{};
+  int _nextDeviceWindow = 0;
+  String? _mainDeviceId;
+  late final _surfaceController = Adi2Controller(
+    localHost: widget.localHost,
+    desktopSelection: widget.desktopSelection,
+  );
+  late final DeviceWindowRoutes _deviceRoutes = DeviceWindowRoutes(
+    present: (window) async {
+      if (window == 'main') {
+        await _presentSurface();
+      } else {
+        await _deviceWindows[window]!.open(AuxiliaryWindow.device);
+      }
+    },
+    // Child callers apply the returned credentials in their own process.
+    change: (window, device) async {
+      if (window == 'main') await _changeMainDevice(device);
+    },
+    create: (device) async {
+      if (device == widget.fleet.primaryId && !_surfaceCreated) {
+        _mainDeviceId = device;
+        await _presentSurface();
+        return 'main';
+      }
+      final window = hostDeviceId('device-window:${_nextDeviceWindow++}');
+      final windows = DesktopAuxiliaryWindows(
+        deviceId: device,
+        windowId: window,
+      );
+      _deviceWindows[window] = windows;
+      windows.addListener(() {
+        if (!windows.isOpen(AuxiliaryWindow.device)) {
+          _deviceRoutes.remove(window);
+          _deviceWindows.remove(window);
+        }
+      });
+      try {
+        await windows.open(AuxiliaryWindow.device);
+      } catch (_) {
+        _deviceWindows.remove(window);
+        rethrow;
+      }
+      return window;
+    },
+  );
+
+  Future<void> _changeMainDevice(String id) async {
+    _geometrySave?.cancel();
+    _surfaceController.stopAllVolumeRamps();
+    await _storeGeometry();
+    await _surfaceController.host.stopAnalyzerAndWait();
+    // Disconnect before settings are reloaded; pending work from the previous
+    // device must never be replayed against the new route.
+    _surfaceController.disconnect();
+    await _desktopWindows?.closeAll();
+    _desktopWindows = DesktopAuxiliaryWindows();
+    _mainDeviceId = id;
+    AppSettings.instance.devicePreferenceNamespace =
+        '${hostPreferencePrefixFor(Platform.operatingSystem)}device_${id}_preferences';
+    await AppSettings.instance.load(reload: true);
+    await _surfaceController.connectHost(
+      widget.localHost!.forDevice(id),
+      readOnlySync: true,
+    );
+    if (mounted) setState(() {});
+    await _updateDeviceTitle();
+  }
+
+  Future<void> _switchDevice(String id) async {
+    if (_choosingBusy) return;
+    setState(() => _choosingBusy = true);
+    try {
+      await _deviceRoutes.select('main', id);
+    } finally {
+      if (mounted) setState(() => _choosingBusy = false);
+    }
+  }
+
+  Future<void> _updateDeviceTitle() async {
+    final id = _mainDeviceId ?? widget.fleet.primaryId;
+    final device = widget.fleet.devices[id];
+    if (device == null) return;
+    final connected = server.deviceList.any(
+      (d) => d['id'] == id && d['connected'] == true,
+    );
+    await _window.setTitle(
+      '${device.label}${connected ? '' : ' · ${tr('Getrennt')}'}',
+    );
+  }
+
+  bool _choosingDevice = false, _choosingBusy = false;
+  Future<void> _openDevice(String id) async {
+    await widget.fleet.startup?.choose(id);
+    await widget.fleet.activateDevice(id);
+    final selection = widget.desktopSelection;
+    if (_choosingDevice && selection != null && !selection.isLocal) {
+      await selection.select(selection.local);
+    }
+    await _deviceRoutes.open(id);
+    if (_mainDeviceId == id) return;
+    if (_choosingDevice || (_management && _windowVisible)) {
+      await _hideWindow();
+      if (mounted) setState(() => _choosingDevice = false);
+    }
+  }
+
+  String get _geometryKey => _choosingDevice || widget.fleet.primaryId == null
+      ? 'window_bounds'
+      : 'device_${_mainDeviceId ?? widget.fleet.primaryId}_window_bounds';
   late final HostAutostart _autostart;
-  bool _automatic = false;
+  late final DesktopAutostart _autostartBridge;
+  bool get _automatic => _autostartBridge.value ?? false;
+
+  void _autostartChanged() => unawaited(_menu());
   bool _surfaceCreated = false, _management = true, _windowVisible = false;
   Timer? _geometrySave;
 
@@ -331,36 +570,108 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
   }
 
   void _hostSelectionChanged() {
-    if (Platform.isLinux) unawaited(LinuxTestSignalPlayer.instance.stop());
+    final selection = widget.desktopSelection;
+    if (selection?.isLocal == true) {
+      _mainDeviceId =
+          selection!.current?.targetDevice ??
+          _mainDeviceId ??
+          widget.fleet.primaryId;
+      if (_surfaceCreated && _mainDeviceId != null) {
+        _deviceRoutes.attach('main', _mainDeviceId!);
+      }
+    } else {
+      _deviceRoutes.remove('main');
+    }
     unawaited(_desktopWindows?.refreshConnection());
   }
 
   Future<void> _openSurface() async {
     if (!hostHasInterface || !mounted) return;
+    final startup = widget.fleet.startup;
+    if (_surfaceCreated && !_choosingDevice || startup == null) {
+      await _presentSurface();
+      return;
+    }
+    await startup.openSurface(
+      openDevice: _selectMidiDevice,
+      showChooser: () => _presentSurface(chooser: true),
+      showDefault: _presentSurface,
+    );
+  }
+
+  Future<void> _presentSurface({bool chooser = false}) async {
+    if (!hostHasInterface || !mounted) return;
     if (_surfaceCreated) await AppSettings.instance.load(reload: true);
     if (!mounted) return;
+    if (!chooser && widget.desktopSelection?.isLocal == true) {
+      _mainDeviceId ??= widget.fleet.primaryId;
+      if (_mainDeviceId != null) {
+        await widget.desktopSelection!.select(
+          widget.localHost!.forDevice(_mainDeviceId!),
+        );
+      }
+    }
+    if (!mounted) return;
+    final wasChooser = _choosingDevice;
     setState(() {
-      _surfaceCreated = true;
+      _choosingDevice = chooser;
+      if (!chooser) _surfaceCreated = true;
       _management = false;
       _windowVisible = true;
     });
     _countdown?.cancel();
-    await windowManager.setSkipTaskbar(false);
-    if (await windowManager.isMinimized()) await windowManager.restore();
-    await windowManager.show();
-    await windowManager.focus();
+    if (chooser) {
+      await _window.setTitle(tr('Gerät wählen'));
+      await _window.setMinimumSize(const Size(360, 300));
+      await _window.setSize(desktopDeviceChooserSize(server.deviceList.length));
+      await _window.center();
+    } else {
+      _mainDeviceId ??= widget.fleet.primaryId;
+      if (_mainDeviceId != null && widget.desktopSelection?.isLocal == true) {
+        _deviceRoutes.attach('main', _mainDeviceId!);
+      }
+      await _window.setMinimumSize(const Size(640, 560));
+      if (wasChooser) {
+        final prefs = await _preferences();
+        List? bounds;
+        try {
+          bounds = jsonDecode(prefs.getString(_geometryKey) ?? 'null') as List?;
+        } catch (_) {}
+        if (bounds != null &&
+            bounds.length == 4 &&
+            bounds.every((v) => v is num && v.isFinite) &&
+            bounds[2] >= 640 &&
+            bounds[3] >= 560) {
+          await _window.setBounds(
+            Rect.fromLTWH(
+              (bounds[0] as num).toDouble(),
+              (bounds[1] as num).toDouble(),
+              (bounds[2] as num).toDouble(),
+              (bounds[3] as num).toDouble(),
+            ),
+          );
+        } else {
+          await _window.setSize(const Size(1200, 800));
+          await _window.center();
+        }
+      }
+      await _updateDeviceTitle();
+    }
+    await _window.setSkipTaskbar(false);
+    if (await _window.isMinimized()) await _window.restore();
+    await _window.show();
+    await _window.focus();
     await DesktopActivation.present();
     await _menu();
   }
 
   Future<void> _hideWindow() async {
-    if (Platform.isLinux) await LinuxTestSignalPlayer.instance.stop();
     if (hostHasInterface && mounted) setState(() => _windowVisible = false);
     _countdown?.cancel();
-    await windowManager.hide();
+    await _window.hide();
     await DesktopActivation.hide();
     if (hostHasInterface) {
-      await windowManager.setSkipTaskbar(true);
+      await _window.setSkipTaskbar(true);
       await _menu();
     }
   }
@@ -381,14 +692,14 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
 
   Future<void> _storeGeometry() async {
     if (!hostHasInterface ||
-        await windowManager.isMaximized() ||
-        await windowManager.isMinimized()) {
+        await _window.isMaximized() ||
+        await _window.isMinimized()) {
       return;
     }
-    final bounds = await windowManager.getBounds();
+    final bounds = await _window.getBounds();
     final prefs = await _preferences();
     await prefs.setString(
-      'window_bounds',
+      _geometryKey,
       jsonEncode([bounds.left, bounds.top, bounds.width, bounds.height]),
     );
   }
@@ -397,6 +708,10 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
   void onWindowMoved() => _rememberGeometry();
   @override
   void onWindowResized() => _rememberGeometry();
+
+  /// Jeder Größenschritt pausiert kurz Daueranimationen (Analyzer).
+  @override
+  void onWindowResize() => WindowResize.instance.step();
 
   UpdateCheck? _updates;
   UpdateResult? _availableUpdate;
@@ -424,18 +739,26 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
     widget.desktopSelection?.addListener(_hostSelectionChanged);
     if (!_appMounted.isCompleted) _appMounted.complete();
     _error = widget.discoveryError;
-    _autostart = HostAutostart(
-      platform: Platform.operatingSystem,
-      executable: Platform.resolvedExecutable,
-      appImage: Platform.isLinux ? Platform.environment['APPIMAGE'] : null,
-      configHome: Platform.isLinux
-          ? Platform.environment['XDG_CONFIG_HOME']
-          : null,
-      home: Platform.environment['HOME'] ?? '',
-    );
-    trayManager.addListener(this);
-    windowManager.addListener(this);
+    _autostart =
+        widget.autostart ??
+        HostAutostart(
+          platform: Platform.operatingSystem,
+          executable: Platform.resolvedExecutable,
+          appImage: Platform.isLinux ? Platform.environment['APPIMAGE'] : null,
+          configHome: Platform.isLinux
+              ? Platform.environment['XDG_CONFIG_HOME']
+              : null,
+          home: Platform.environment['HOME'] ?? '',
+        );
+    _autostartBridge = DesktopAutostart(
+      read: _autostart.enabled,
+      write: _autostart.setEnabled,
+    )..addListener(_autostartChanged);
+    DesktopAutostart.registration.value = _autostartBridge;
+    _tray.addListener(this);
+    _window.addListener(this);
     server.addListener(_changed);
+    widget.midi.onDevicesChanged = _changed;
     unawaited(_detect());
     _detectTimer = Timer.periodic(
       const Duration(seconds: 5),
@@ -467,7 +790,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
     try {
       // Mac: einfarbiges Vorlagenbild, macOS färbt es wie die anderen
       // Menüleisten-Symbole (weiß bei dunkler, schwarz bei heller Leiste).
-      await trayManager.setIcon(
+      await _tray.setIcon(
         Platform.isWindows
             ? 'assets/host.ico'
             : Platform.isMacOS
@@ -475,17 +798,16 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
             : 'assets/images/app_icon.png',
         isTemplate: Platform.isMacOS,
       );
-      await trayManager.setToolTip(
+      await _tray.setToolTip(
         Platform.isLinux ? 'Remote for ADI-2' : 'Remote for ADI-2 Host',
       );
-      _automatic = await _autostart.refreshEnabledPath();
+      final automatic = await _autostart.refreshEnabledPath();
       // Windows: Autostart beim ersten Start einschalten (abschaltbar im Menü).
-      if (Platform.isWindows && !_automatic) {
+      if (Platform.isWindows && !automatic) {
         final prefs = await _preferences();
         if (!(prefs.getBool('autostart_default_applied') ?? false)) {
           try {
             await _autostart.setEnabled(true);
-            _automatic = await _autostart.enabled();
             HostLog.write('Autostart standardmäßig eingeschaltet');
           } catch (e) {
             HostLog.write('Autostart fehlgeschlagen: $e');
@@ -496,11 +818,8 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
         final prefs = await _preferences();
         await prefs.setBool('autostart_default_applied', true);
       }
-      _addresses = (await NetworkInterface.list(type: InternetAddressType.IPv4))
-          .expand((i) => i.addresses)
-          .where((a) => !a.isLoopback)
-          .map((a) => a.address)
-          .toList();
+      await _autostartBridge.refresh();
+      _addresses = [for (final a in await widget.lanAddresses()) a.address];
       _address = _addresses.firstOrNull;
       await _menu();
       try {
@@ -559,6 +878,8 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
           ? UpdatePlatform.linux
           : UpdatePlatform.other,
       host: true,
+      linuxDeb:
+          Platform.isLinux && isLinuxDebInstall(Platform.resolvedExecutable),
       fetcher: Platform.isWindows ? fetchWindowsHostRelease : null,
       enabled: prefs.getBool('host_update_check') ?? true,
       lastCheck: refreshWindowsUrl || refreshLinuxUrl
@@ -602,7 +923,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
       await prefs.remove('host_available_update_url');
       _updateNotice = null;
       await _menu();
-      await trayManager.setToolTip(
+      await _tray.setToolTip(
         Platform.isLinux ? 'Remote for ADI-2' : 'Remote for ADI-2 Host',
       );
     } catch (_) {}
@@ -618,7 +939,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
       await _menu();
       if (_updateNotice != result.version) {
         _updateNotice = result.version;
-        await trayManager.setToolTip(
+        await _tray.setToolTip(
           '${Platform.isLinux ? 'Remote for ADI-2' : 'Remote for ADI-2 Host'} · ${trf('Version {version} verfügbar', {'version': result.version})}',
         );
       }
@@ -632,7 +953,18 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
     if (_detecting || _exiting) return;
     _detecting = true;
     try {
-      final found = await widget.midi.detect();
+      await widget.fleet.refresh();
+      final found = widget.midi.devices
+          .where((d) => hostDeviceId(d.key) == widget.fleet.primaryId)
+          .firstOrNull
+          ?.label;
+      // Discovery never opens additional device windows.
+      if (_choosingDevice &&
+          _windowVisible &&
+          !_management &&
+          !widget.fleet.startup!.needsChoice) {
+        await _openSurface();
+      }
       if (!mounted || _exiting) return;
       if (!_detected || found != _adi2) {
         HostLog.write('Erkennung: ${found ?? 'kein ADI-2'}');
@@ -654,7 +986,48 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
     }
   }
 
+  Future<void> _selectMidiDevice(String id) async {
+    if (_choosingBusy) return;
+    if (mounted) setState(() => _choosingBusy = true);
+    try {
+      final target = widget.midi.devices
+          .where((d) => d.id == id || hostDeviceId(d.key) == id)
+          .firstOrNull;
+      if (target != null) {
+        await _openDevice(hostDeviceId(target.key));
+      } else if (widget.fleet.devices.containsKey(id)) {
+        await _openDevice(id);
+      }
+    } catch (_) {
+      await _showError(tr('Gerätefenster konnte nicht geöffnet werden'));
+    } finally {
+      if (mounted) setState(() => _choosingBusy = false);
+    }
+  }
+
+  Future<void> _setRememberStartupDevice(bool value) async {
+    if (_choosingBusy) return;
+    if (mounted) setState(() => _choosingBusy = true);
+    try {
+      await widget.fleet.startup?.setRemember(value);
+      if (mounted) setState(() {});
+      await _menu();
+    } catch (_) {
+      await _showError(tr('Gerätewahl konnte nicht gespeichert werden'));
+    } finally {
+      if (mounted) setState(() => _choosingBusy = false);
+    }
+  }
+
   void _changed() {
+    // Discovery and browser state updates must not overwrite management titles.
+    if (!_management) {
+      if (_choosingDevice) {
+        unawaited(_window.setTitle(tr('Gerät wählen')));
+      } else {
+        unawaited(_updateDeviceTitle());
+      }
+    }
     if (mounted) setState(() {});
     unawaited(_menu());
   }
@@ -668,11 +1041,23 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
         .timeout(const Duration(seconds: 3), onTimeout: () {})
         .catchError((Object _) {})
         .then(
-          (_) => trayManager.setContextMenu(
+          (_) => _tray.setContextMenu(
             Menu(
               items: buildHostMenu(
                 clientNames: server.connectedNames,
+                browserEnabled: server.browserEnabled,
                 rmeDevice: _adi2,
+                deviceWindows: true,
+                midiDevices: [
+                  for (final d in server.deviceList)
+                    DesktopHostDevice(
+                      id: d['id'] as String,
+                      label:
+                          '${d['label']}${d['connected'] == false ? ' · ${tr('Getrennt')}' : ''}',
+                    ),
+                ],
+                selectedMidiDevice: widget.midi.selectedDevice,
+                switchingDevice: server.switchingDevice,
                 status: server.status,
                 error: _error,
                 port: server.port,
@@ -681,6 +1066,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
                 surfaceOpen: _windowVisible && !_management,
                 windows: Platform.isWindows,
                 autostart: _automatic,
+                rememberStartupDevice: widget.fleet.startup?.remember ?? false,
                 updatesEnabled: _updates?.enabled ?? true,
                 availableVersion: _availableUpdate?.version,
               ),
@@ -690,8 +1076,66 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
     return _menuWork;
   }
 
+  bool _browserPairing = false;
+  bool _browserBusy = false;
+  void _issuePairing() => server.pairing.issue(browser: _browserPairing);
+  void _applyPairingSelection(bool browser) {
+    setState(() {
+      _browserPairing = browser;
+      if (browser && !server.browserAddresses.contains(_address)) {
+        _address =
+            _addresses.where(server.browserAddresses.contains).firstOrNull ??
+            server.browserAddresses.firstOrNull;
+      }
+      _issuePairing();
+    });
+  }
+
+  Future<void> _toggleBrowser(bool enabled) async {
+    if (_browserBusy) return;
+    setState(() => _browserBusy = true);
+    try {
+      // Save only successfully enabled state. Disabling closes listeners first.
+      await server.setBrowserEnabled(
+        enabled,
+        secure: (await _preferences()).getBool('browser_https') ?? false,
+      );
+      if (!await (await _preferences()).setBool('browser_access', enabled)) {
+        await server.setBrowserEnabled(false);
+        throw StateError('Browser preference persistence failed');
+      }
+      if (!enabled && mounted) _applyPairingSelection(false);
+    } catch (_) {
+      await _showError(tr('Browser-Zugang konnte nicht gestartet werden'));
+    } finally {
+      if (mounted) setState(() => _browserBusy = false);
+    }
+  }
+
+  Future<void> _toggleBrowserHttps(bool secure) async {
+    if (_browserBusy) return;
+    setState(() => _browserBusy = true);
+    final previous = server.browserSecure;
+    try {
+      if (server.browserEnabled) {
+        await server.setBrowserEnabled(true, secure: secure);
+      }
+      if (!await (await _preferences()).setBool('browser_https', secure)) {
+        if (server.browserEnabled) {
+          await server.setBrowserEnabled(true, secure: previous);
+        }
+        throw StateError('Browser preference persistence failed');
+      }
+      if (_pairing && _browserPairing) _issuePairing();
+    } catch (_) {
+      await _showError(tr('Browser-Zugang konnte nicht gestartet werden'));
+    } finally {
+      if (mounted) setState(() => _browserBusy = false);
+    }
+  }
+
   Future<void> _show(bool pairing) async {
-    if (pairing) server.pairing.issue();
+    if (pairing) _issuePairing();
     setState(() {
       _pairing = pairing;
       _management = true;
@@ -702,13 +1146,44 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
       if (mounted) setState(() {});
     });
     try {
-      if (hostHasInterface) await windowManager.setSkipTaskbar(false);
-      if (await windowManager.isMinimized()) await windowManager.restore();
-      await windowManager.show();
-      await windowManager.focus();
+      await _window.setTitle(
+        pairing ? tr('Client koppeln…') : tr('Gekoppelte Geräte…'),
+      );
+      // Management also needs usable bounds before a device window exists.
+      if (_choosingDevice) {
+        await _window.setMinimumSize(const Size(640, 560));
+        await _window.setSize(const Size(900, 800));
+        await _window.center();
+      }
+      await _window.setSkipTaskbar(false);
+      if (await _window.isMinimized()) await _window.restore();
+      await _window.show();
+      await _window.focus();
       await DesktopActivation.present();
     } catch (error) {
       HostLog.write('Fenster öffnen fehlgeschlagen: $error');
+    }
+    unawaited(_menu());
+  }
+
+  Future<void> _closeManagement() async {
+    _countdown?.cancel();
+    if (hostHasInterface) {
+      await _openSurface();
+    } else {
+      await _hideWindow();
+    }
+  }
+
+  Future<void> _revokePairedDevice(PairedDevice device) async {
+    try {
+      await server.revoke(device.id);
+      if (device.browser &&
+          !server.pairing.externalDevices.any((d) => d.browser)) {
+        await _toggleBrowser(false);
+      }
+    } catch (e) {
+      await _showError(trf('Widerruf fehlgeschlagen {fehler}', {'fehler': e}));
     }
   }
 
@@ -725,15 +1200,16 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
     } catch (_) {
       // Auch bei ausgefallenem Tray bleibt das Fehlerfenster erreichbar.
     }
-    if (await windowManager.isMinimized()) await windowManager.restore();
-    await windowManager.show();
-    await windowManager.focus();
+    await _window.setSkipTaskbar(false);
+    if (await _window.isMinimized()) await _window.restore();
+    await _window.show();
+    await _window.focus();
     await DesktopActivation.present();
   }
 
   @override
   void onWindowClose() {
-    unawaited(_hideWindow());
+    unawaited(_management ? _closeManagement() : _hideWindow());
   }
 
   @override
@@ -752,11 +1228,15 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
     } catch (_) {
       // Lieber das bisherige Menü zeigen als gar keins.
     }
-    await trayManager.popUpContextMenu();
+    await _tray.popUpContextMenu();
   }
 
   @override
   void onTrayMenuItemClick(MenuItem item) async {
+    if (item.key?.startsWith('midi:') == true) {
+      await _selectMidiDevice(item.key!.substring(5));
+      return;
+    }
     switch (item.key) {
       case 'surface':
         if (_windowVisible && !_management) {
@@ -768,16 +1248,21 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
         await _show(true);
       case 'devices':
         await _show(false);
+      case 'browser':
+        await _toggleBrowser(!server.browserEnabled);
       case 'autostart':
         try {
-          await _autostart.setEnabled(!_automatic);
-          _automatic = await _autostart.enabled();
+          await _autostartBridge.setEnabled(!_automatic);
         } catch (e) {
           await _showError(
             trf('Autostart fehlgeschlagen {fehler}', {'fehler': e}),
           );
         }
         await _menu();
+      case 'remember-startup-device':
+        await _setRememberStartupDevice(
+          !(widget.fleet.startup?.remember ?? false),
+        );
       case 'updates':
         final updates = _updates;
         if (updates == null) return;
@@ -791,7 +1276,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
         final url = _availableUpdate?.url;
         if (url != null && !await openUpdate(url)) {
           try {
-            await trayManager.setToolTip(
+            await _tray.setToolTip(
               tr('Download-Link konnte nicht geöffnet werden'),
             );
           } catch (_) {}
@@ -809,21 +1294,29 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
           } catch (_) {}
         }
 
-        if (Platform.isLinux) await step(LinuxTestSignalPlayer.instance.stop);
         _geometrySave?.cancel();
         await step(_storeGeometry);
-        if (_desktopWindows != null) await step(_desktopWindows.closeAll);
+        if (_desktopWindows != null) await step(_desktopWindows!.closeAll);
+        await step(
+          () => Future.wait(_deviceWindows.values.map((w) => w.closeAll())),
+        );
+        widget.fleet.dispose();
         if (_instance != null) await step(_instance!.close);
         await step(server.stop);
         if (widget.broadcast.isReady) await step(widget.broadcast.stop);
-        await step(trayManager.destroy);
-        await step(windowManager.destroy);
+        await step(_tray.destroy);
+        await step(_window.destroy);
         exit(0);
     }
   }
 
   @override
   void dispose() {
+    if (identical(DesktopAutostart.registration.value, _autostartBridge)) {
+      DesktopAutostart.registration.value = null;
+    }
+    _autostartBridge.removeListener(_autostartChanged);
+    _autostartBridge.dispose();
     AppSettings.instance.removeListener(_analyzerSettingsChanged);
     widget.desktopSelection?.removeListener(_hostSelectionChanged);
     _geometrySave?.cancel();
@@ -832,10 +1325,44 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
     _detectTimer?.cancel();
     _stallTimer?.cancel();
     server.removeListener(_changed);
-    trayManager.removeListener(this);
-    windowManager.removeListener(this);
+    _tray.removeListener(this);
+    widget.midi.onDevicesChanged = null;
+    _surfaceController.dispose();
+    widget.fleet.dispose();
+    _window.removeListener(this);
     super.dispose();
   }
+
+  TextStyle? get _browserTextStyle =>
+      hostHasInterface && AppSettings.instance.desktopDesign ? dts(13) : null;
+
+  Widget _pairingSelector() => BrowserPairingSelector(
+    browser: _browserPairing,
+    busy: _browserBusy,
+    enabled: () => server.browserEnabled,
+    enable: () => _toggleBrowser(true),
+    onSelected: _applyPairingSelection,
+    textStyle: _browserTextStyle,
+  );
+  Widget _browserAdvanced() => BrowserAdvancedSettings(
+    enabled: server.browserEnabled,
+    secure: server.browserSecure,
+    busy: _browserBusy,
+    onEnabled: _toggleBrowser,
+    onSecure: _toggleBrowserHttps,
+    textStyle: _browserTextStyle,
+  );
+  Widget _browserHint() => ListTile(
+    leading: const Icon(Icons.info_outline),
+    title: Text(
+      tr(
+        server.browserSecure
+            ? 'Beim ersten Öffnen warnt der Browser vor dem Zertifikat – einmal bestätigen.'
+            : 'Browser-Verbindung per HTTP im lokalen Netz unverschlüsselt.',
+      ),
+      style: _browserTextStyle,
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -844,7 +1371,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
         server.pairing.code != null &&
         expires != null &&
         DateTime.now().isBefore(expires);
-    final qr = jsonEncode({
+    final appQr = jsonEncode({
       'type': 'adi2-pair-v1',
       'id': server.id,
       'name': server.name,
@@ -852,96 +1379,166 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
       'port': server.port,
       'code': server.pairing.code,
     });
-    final management = MaterialApp(
-      title: 'Remote for ADI-2',
-      debugShowCheckedModeBanner: false,
-      theme: buildTheme(),
-      home: Scaffold(
-        appBar: AppBar(
-          title: Text(
-            _pairing ? tr('Client koppeln…') : tr('Gekoppelte Geräte…'),
-          ),
+    final pairingAddresses = _browserPairing
+        ? _addresses.where(server.browserAddresses.contains).toList()
+        : _addresses;
+    final browserLinks =
+        _browserPairing && valid && _address != null && server.browserEnabled
+        ? browserPairingLinks(
+            address: _address!,
+            hostname: server.browserName,
+            port: server.browserPort,
+            token: server.pairing.code!,
+            secure: server.browserSecure,
+          )
+        : null;
+    final browserLink = browserLinks?.primary;
+    final browserNameLink = browserLinks?.name;
+    final qr = _browserPairing ? (browserLink ?? '') : appQr;
+    final endpoint = _browserPairing
+        ? (browserLink ?? '')
+        : '${_address ?? server.name}:${server.port}';
+    final status = server.connectedNames.isEmpty
+        ? hostStatusText(server.status, server.connectedNames.length)
+        : '${hostStatusText(server.status, server.connectedNames.length)} · ${server.connectedNames.join(', ')}';
+    final legacy = Scaffold(
+      appBar: AppBar(
+        title: Text(
+          _pairing ? tr('Client koppeln…') : tr('Gekoppelte Geräte…'),
         ),
-        body: ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            Text(
-              server.connectedNames.isEmpty
-                  ? hostStatusText(server.status, server.connectedNames.length)
-                  : '${hostStatusText(server.status, server.connectedNames.length)} · ${server.connectedNames.join(', ')}',
-            ),
-            if (_error != null)
-              Text(_error!, style: const TextStyle(color: Colors.red)),
-            if (_pairing) ...[
-              if (_addresses.isNotEmpty)
-                DropdownButton<String>(
-                  value: _address,
-                  isExpanded: true,
-                  items: _addresses
-                      .map((a) => DropdownMenuItem(value: a, child: Text(a)))
-                      .toList(),
-                  onChanged: (a) => setState(() => _address = a),
+        actions: [
+          IconButton(
+            tooltip: tr('Schließen'),
+            icon: const Icon(Icons.close),
+            onPressed: _closeManagement,
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          Text(status),
+          if (_error != null)
+            Text(_error!, style: const TextStyle(color: Colors.red)),
+          if (_pairing) ...[
+            _pairingSelector(),
+            if (_browserPairing) _browserHint(),
+            if (pairingAddresses.length > 1)
+              DropdownButton<String>(
+                value: _address,
+                isExpanded: true,
+                items: pairingAddresses
+                    .map((a) => DropdownMenuItem(value: a, child: Text(a)))
+                    .toList(),
+                onChanged: (a) => setState(() => _address = a),
+              ),
+            if (_browserPairing) ...[
+              if (browserLink != null)
+                BrowserPairingAddresses(
+                  link: browserLink,
+                  nameLink: browserNameLink,
                 ),
-              SelectableText('${_address ?? server.name}:${server.port}'),
-              if (valid) ...[
-                SelectableText(
-                  server.pairing.code!,
+            ] else
+              SelectableText(endpoint),
+            if (valid) ...[
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: SelectableText(
+                  _browserPairing
+                      ? server.pairing.browserShortCode!
+                      : server.pairing.code!,
                   style: const TextStyle(fontSize: 36, letterSpacing: 8),
                 ),
-                Text(
-                  trf('Noch {n} Sekunden gültig', {
-                    'n': expires
-                        .difference(DateTime.now())
-                        .inSeconds
-                        .clamp(0, 120),
-                  }),
-                ),
-                if (_address != null)
-                  Center(
-                    child: QrImageView(
-                      data: qr,
-                      size: 210,
-                      backgroundColor: Colors.white,
-                    ),
-                  ),
-              ] else
-                Text(tr('Code abgelaufen oder verwendet')),
-              FilledButton(
-                onPressed: () => setState(() {
-                  server.pairing.issue();
-                }),
-                child: Text(tr('Neuer Code')),
               ),
+              Text(
+                trf('Noch {n} Sekunden gültig', {
+                  'n': expires
+                      .difference(DateTime.now())
+                      .inSeconds
+                      .clamp(0, 120),
+                }),
+              ),
+              if (_address != null)
+                Center(
+                  child: QrImageView(
+                    data: qr,
+                    size: 210,
+                    backgroundColor: Colors.white,
+                  ),
+                ),
+            ] else
+              Text(tr('Code abgelaufen oder verwendet')),
+            FilledButton(
+              onPressed: () => setState(() {
+                _issuePairing();
+              }),
+              child: Text(tr('Neuer Code')),
+            ),
+            if (!_browserPairing)
               Text(
                 tr(
                   'Stufe 1 überträgt im lokalen Netzwerk ohne Verschlüsselung.',
                 ),
               ),
-            ] else ...[
-              for (final device in server.pairing.externalDevices)
-                ListTile(
-                  title: Text(device.name),
-                  trailing: TextButton(
-                    onPressed: () async {
-                      try {
-                        await server.revoke(device.id);
-                      } catch (e) {
-                        await _showError(
-                          trf('Widerruf fehlgeschlagen {fehler}', {
-                            'fehler': e,
-                          }),
-                        );
-                      }
-                    },
-                    child: Text(tr('Widerrufen')),
-                  ),
+          ] else ...[
+            for (final device in server.pairing.externalDevices)
+              ListTile(
+                title: Text(device.name),
+                trailing: TextButton(
+                  onPressed: () => _revokePairedDevice(device),
+                  child: Text(tr('Widerrufen')),
                 ),
-              if (server.pairing.externalDevices.isEmpty)
-                Text(tr('Keine gekoppelten Geräte')),
-            ],
+              ),
+            if (server.pairing.externalDevices.isEmpty)
+              Text(tr('Keine gekoppelten Geräte')),
           ],
-        ),
+          _browserAdvanced(),
+        ],
       ),
+    );
+    final management = MaterialApp(
+      key: const ValueKey('host-management'),
+      title: 'Remote for ADI-2',
+      debugShowCheckedModeBanner: false,
+      theme: buildTheme(),
+      home: hostHasInterface && AppSettings.instance.desktopDesign
+          ? Scaffold(
+              body: DesktopPairingCard(
+                pairing: server.pairing,
+                showCode: _pairing,
+                valid: valid,
+                secondsLeft: valid
+                    ? expires.difference(DateTime.now()).inSeconds.clamp(0, 120)
+                    : 0,
+                qrData: qr,
+                browser: _browserPairing,
+                browserControls: Column(
+                  children: [
+                    if (_pairing) _pairingSelector(),
+                    if (_pairing && _browserPairing) _browserHint(),
+                  ],
+                ),
+                advancedControls: _browserAdvanced(),
+                endpoint: endpoint,
+                fallbackEndpoint: browserNameLink,
+                address: _address,
+                addresses: pairingAddresses,
+                status: status,
+                error: _error,
+                onAddress: (address) => setState(() => _address = address),
+                onNewCode: () => setState(_issuePairing),
+                onRemove: _revokePairedDevice,
+                onClose: _closeManagement,
+              ),
+            )
+          : CallbackShortcuts(
+              bindings: {
+                const SingleActivator(LogicalKeyboardKey.escape):
+                    _closeManagement,
+              },
+              child: Focus(autofocus: true, child: legacy),
+            ),
     );
     if (!hostHasInterface) return management;
     return Directionality(
@@ -950,17 +1547,68 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
         children: [
           if (_surfaceCreated)
             Offstage(
-              offstage: _management,
-              child: TickerMode(
-                enabled: !_management && _windowVisible,
-                child: Adi2RemoteApp(
-                  localHost: widget.localHost,
-                  desktopSelection: widget.desktopSelection,
-                  desktopWindows: _desktopWindows,
+              offstage: _management || _choosingDevice,
+              child: ExcludeFocus(
+                excluding: _management || _choosingDevice,
+                child: TickerMode(
+                  enabled: !_management && !_choosingDevice && _windowVisible,
+                  child: DesktopHostActions(
+                    clientCount: server.connectedNames.length,
+                    clients: [
+                      for (final name in server.connectedNames)
+                        DesktopHostClient(name: name),
+                    ],
+                    version: _releaseVersion,
+                    devices: [
+                      for (final device in server.deviceList)
+                        DesktopHostDevice(
+                          id: device['id'] as String,
+                          label: device['label'] as String,
+                          connected: device['connected'] == true,
+                        ),
+                    ],
+                    selectedDevice: _mainDeviceId ?? widget.fleet.primaryId,
+                    onSelectDevice: _switchDevice,
+                    onOpenDeviceWindow: _selectMidiDevice,
+                    deviceChanging: _choosingBusy || server.switchingDevice,
+                    deviceNotice: server.deviceNotice,
+                    onPair: () => _show(true),
+                    child: Adi2RemoteApp(
+                      localHost: widget.localHost,
+                      controller: _surfaceController,
+                      desktopSelection: widget.desktopSelection,
+                      desktopWindows: _desktopWindows,
+                    ),
+                  ),
                 ),
               ),
             ),
-          Offstage(offstage: !_management, child: management),
+          if (_management) management,
+          if (_choosingDevice && !_management)
+            MaterialApp(
+              key: const ValueKey('host-device-chooser'),
+              title: tr('Gerät wählen'),
+              debugShowCheckedModeBanner: false,
+              theme: buildTheme(),
+              home: DesktopDeviceStartPage(
+                busy: _choosingBusy,
+                devices: [
+                  for (final device in server.deviceList)
+                    HostDevice(
+                      id: device['id'] as String,
+                      label: DesktopMidi.displayName(
+                        widget.fleet.devices[device['id']]?.captureName ??
+                            device['label'] as String,
+                      ),
+                      connected: device['connected'] == true,
+                    ),
+                ]..sort((a, b) => a.id.compareTo(b.id)),
+                onSelect: (id) => unawaited(_selectMidiDevice(id)),
+                remember: widget.fleet.startup?.remember ?? false,
+                onRemember: (value) =>
+                    unawaited(_setRememberStartupDevice(value)),
+              ),
+            ),
         ],
       ),
     );

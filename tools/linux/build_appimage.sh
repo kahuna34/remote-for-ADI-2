@@ -25,6 +25,8 @@ version=$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' "$rep
 build_number=$(sed -nE 's/^version:.*\+([0-9]+).*/\1/p' "$repo/pubspec.yaml")
 [[ -n $version && -n $build_number ]] || { echo 'Version missing in pubspec.yaml.' >&2; exit 1; }
 
+dart_bin="$(dirname -- "$(command -v "$flutter_bin")")/dart"
+(cd -- "$repo" && "$dart_bin" tools/build_browser.dart --flutter "$flutter_bin")
 cd -- "$project"
 "$flutter_bin" pub get
 "$flutter_bin" build linux --release --target-platform linux-x64 --build-name="$version" --build-number="$build_number"

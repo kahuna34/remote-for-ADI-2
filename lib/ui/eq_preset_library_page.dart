@@ -1,3 +1,6 @@
+import 'desktop/desktop_widgets.dart';
+import 'desktop/desktop_popup.dart';
+
 import 'package:flutter/material.dart';
 
 import '../app_settings.dart';
@@ -6,6 +9,7 @@ import '../eq/eq_library.dart';
 import '../eq/eq_model.dart';
 import '../eq/eq_preset_library.dart';
 import '../l10n/l10n.dart';
+import 'eq_page.dart' show EqPlot;
 
 String eqLibraryCredit() =>
     '${tr('EQ-Presets: oratory1990 (reddit.com/r/oratory1990), für den RME ADI-2 aufbereitet.')} '
@@ -101,7 +105,7 @@ class _EqPresetLibraryPageState extends State<EqPresetLibraryPage> {
                                 runSpacing: 4,
                                 crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
-                                  Chip(
+                                  designChip(
                                     label: Text(
                                       entries[i].target,
                                       style: Theme.of(context)
@@ -112,7 +116,7 @@ class _EqPresetLibraryPageState extends State<EqPresetLibraryPage> {
                                   ),
                                   if (entries[i].generated != null ||
                                       entries[i].fit != null)
-                                    Chip(
+                                    designChip(
                                       avatar: const Icon(Icons.tune, size: 16),
                                       label: Text(
                                         entries[i].generated != null
@@ -201,7 +205,7 @@ class _EqLibraryDetailPageState extends State<EqLibraryDetailPage> {
   String _distance(double value) =>
       _number(value.toStringAsFixed(2).replaceAll('.', ','));
 
-  void _explain() => showDialog<void>(
+  void _explain() => showDesktopDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
       title: Text(tr('Vergleich der Fassungen')),
@@ -283,15 +287,34 @@ class _EqLibraryDetailPageState extends State<EqLibraryDetailPage> {
   Widget build(BuildContext context) {
     final entry = widget.entry;
     final values = _fitted ? entry.fit!.left : entry.left;
-    return Scaffold(
+    return DesignPageFrame(
+      desktop: usesDesktopPopups,
+      width: 1240,
       appBar: AppBar(title: Text(tr('EQ-Preset'))),
       body: SafeArea(
-        child: ListView(
+        child: DesignSplitList(
+          splitBefore: (widget) => widget is SingleChildScrollView,
           padding: const EdgeInsets.all(16),
           children: [
             Text(entry.name, style: Theme.of(context).textTheme.titleLarge),
             Text(entry.target),
             const SizedBox(height: 16),
+            if (usesDesktopPopups) ...[
+              IgnorePointer(
+                child: EqPlot(
+                  read: (address, index) => values[index],
+                  write: (a, i, v) {},
+                  eqAddr: 0,
+                  btAddr: 0,
+                  selected: 0,
+                  enabled: true,
+                  includeBassTreble: true,
+                  height: 240,
+                  onSelect: (_) {},
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
             if (entry.generated != null) ...[
               Card(
                 margin: EdgeInsets.zero,

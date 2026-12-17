@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreAudio
+import IOKit
 import FlutterMacOS
 
 /// USB-only capture. Neither the system default devices nor their settings are
@@ -7,11 +8,13 @@ import FlutterMacOS
 final class AnalyzerCapture: NSObject, FlutterStreamHandler {
   private let method: FlutterMethodChannel
   private let events: FlutterEventChannel
+  private var children = [String: AnalyzerCapture]()
   private var sink: FlutterEventSink?
   private var engine: AVAudioEngine?
   private var tapInstalled = false
   private var inputDevice: AudioDeviceID?
   private var inputRate: Double = 0
+  private var inputChannels: UInt32 = 0
   private var generation = 0
   private var configurationObserver: NSObjectProtocol?
   private var terminationObserver: NSObjectProtocol?
@@ -23,14 +26,24 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
   /// der ADI-2 USB wechselt, z. B. ans iPhone).
   private let listenerQueue = DispatchQueue(label: "adi2.host.analyzer.listeners")
 
-  init(messenger: FlutterBinaryMessenger) {
-    method = FlutterMethodChannel(name: "adi2/analyzer", binaryMessenger: messenger)
-    events = FlutterEventChannel(name: "adi2/analyzer/events", binaryMessenger: messenger)
+  init(messenger: FlutterBinaryMessenger, deviceId: String? = nil) {
+    let channel = "adi2/analyzer" + (deviceId.map { "/" + $0 } ?? "")
+    method = FlutterMethodChannel(name: channel, binaryMessenger: messenger)
+    events = FlutterEventChannel(name: channel + "/events", binaryMessenger: messenger)
     super.init()
     events.setStreamHandler(self)
     method.setMethodCallHandler { [weak self] call, result in
       guard let self = self else { result(false); return }
       switch call.method {
+      case "create":
+        guard let id = call.arguments as? String,
+              id.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else {
+          result(FlutterError(code: "invalid_device", message: nil, details: nil)); return
+        }
+        if self.children[id] == nil {
+          self.children[id] = AnalyzerCapture(messenger: messenger, deviceId: id)
+        }
+        result(nil)
       case "permission":
         result(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
       case "requestPermission":
@@ -40,7 +53,9 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
             DispatchQueue.main.async { result(allowed) }
           }
         } else { result(status == .authorized) }
-      case "start": self.start(); result(nil)
+      case "start":
+        let args = call.arguments as? [String: Any]
+        self.start(target: args?["deviceName"] as? String); result(nil)
       case "stop": self.stop(); result(nil)
       // Band resolution lives in Dart; Android routing diagnostics do not apply.
       case "setDiagnostics", "setBandResolution": result(nil)
@@ -63,16 +78,18 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
     guard let device = inputDevice, let engine = engine,
           let unit = engine.inputNode.audioUnit else { return false }
     return AdiAudio.isAdi(device) && AdiAudio.currentDevice(unit) == device &&
-      AdiAudio.channels(device, scope: kAudioDevicePropertyScopeInput) >= 2 &&
-      engine.inputNode.outputFormat(forBus: 0).sampleRate == inputRate
+      engine.inputNode.outputFormat(forBus: 0).sampleRate == inputRate &&
+      AdiAudio.channels(device, scope: kAudioDevicePropertyScopeInput) == inputChannels &&
+      engine.inputNode.outputFormat(forBus: 0).channelCount == inputChannels
   }
 
   private func fail(_ status: String) {
     stop(); sink?(["status": status])
   }
 
-  private func watch(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) throws {
-    var address = AdiAudio.address(selector)
+  private func watch(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
+                     scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) throws {
+    var address = AdiAudio.address(selector, scope: scope)
     // CoreAudio ruft diesen Block synchron auf listenerQueue auf und wartet
     // darauf. Er springt nur asynchron auf den Hauptthread; Stoppen (Listener
     // entfernen, AVAudioEngine freigeben) passiert erst dort.
@@ -86,18 +103,20 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
     deviceListeners.append((object, address, listener))
   }
 
-  private func start() {
+  private func start(target: String? = nil) {
     stop()
     guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
       sink?(["status": "permissionDenied"]); return
     }
-    let candidates = AdiAudio.devices().filter {
+    let devices = AdiAudio.devices().filter {
       AdiAudio.isAdi($0) && AdiAudio.channels($0, scope: kAudioDevicePropertyScopeInput) >= 2
     }
-    // A name alone cannot distinguish multiple ADI-2 units. Do not choose an
-    // arbitrary capture/tone target while another unit may be controlled by MIDI.
+    let candidates = AdiCaptureTarget.select(devices, target: target) { device in
+      AdiAudio.descriptor(device)
+    }
     guard candidates.count == 1, let device = candidates.first else {
-      sink?(["status": "usbUnavailable"]); return
+      sink?(["status": candidates.isEmpty ? "usbUnavailable" : "analyzer_capture_ambiguous",
+             "detail": candidates.isEmpty ? "no_candidates" : "ambiguous_candidates"]); return
     }
     do {
       let audioEngine = AVAudioEngine()
@@ -114,7 +133,7 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
                                             1, &clientFormat,
                                             UInt32(MemoryLayout<AudioStreamBasicDescription>.size)))
       let format = input.outputFormat(forBus: 0)
-      engine = audioEngine; inputDevice = device; inputRate = format.sampleRate
+      engine = audioEngine; inputDevice = device; inputRate = format.sampleRate; inputChannels = format.channelCount
       guard validInput(), format.channelCount >= 2, format.sampleRate >= 44100,
             format.commonFormat == .pcmFormatFloat32 else { fail("usbUnavailable"); return }
       let token = generation
@@ -126,19 +145,18 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
       var queued = [Double]()
       var pending = false
       var overflow = false
-      let maxQueuedSamples = Int(format.sampleRate / 4) * 2
+      let captureChannels = Int(format.channelCount)
+      guard captureChannels == 2 || captureChannels == 6 || captureChannels == 8 else { fail("usbUnavailable"); return }
+      let maxQueuedSamples = Int(format.sampleRate / 4) * captureChannels
       input.installTap(onBus: 0, bufferSize: AVAudioFrameCount((format.sampleRate / 60).rounded()),
                        format: format) { [weak self] buffer, _ in
-        guard buffer.format.channelCount >= 2, let channels = buffer.floatChannelData else { return }
+        guard Int(buffer.format.channelCount) >= captureChannels, let channels = buffer.floatChannelData else { return }
         var stereo = [Double]()
-        stereo.reserveCapacity(Int(buffer.frameLength) * 2)
+        stereo.reserveCapacity(Int(buffer.frameLength) * captureChannels)
         for i in 0..<Int(buffer.frameLength) {
-          if buffer.format.isInterleaved {
-            let stride = Int(buffer.format.channelCount)
-            stereo.append(Double(channels[0][i * stride]))
-            stereo.append(Double(channels[0][i * stride + 1]))
-          } else {
-            stereo.append(Double(channels[0][i])); stereo.append(Double(channels[1][i]))
+          for ch in 0..<captureChannels {
+            stereo.append(Double(buffer.format.isInterleaved
+              ? channels[0][i * Int(buffer.format.channelCount) + ch] : channels[ch][i]))
           }
         }
         gate.lock()
@@ -155,7 +173,7 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
           guard let self = self, self.generation == token else { return }
           guard self.validInput() else { self.fail("usbUnavailable"); return }
           if failed { self.fail("captureFailed"); return }
-          self.sink?(["pcm": pcm, "sampleRate": Int(format.sampleRate), "device": name,
+          self.sink?(["pcm": pcm, "channels": captureChannels, "sampleRate": Int(format.sampleRate), "device": name,
                       "calibrationIdentity": identity, "routeVerified": true])
         }
       }
@@ -164,9 +182,11 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
       audioEngine.prepare()
       try audioEngine.start()
       guard validInput() else { fail("usbUnavailable"); return }
+      sink?(["captureDevice": AdiCaptureTarget.logLabel(AdiAudio.descriptor(device), target: target)])
       try watch(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices)
       try watch(device, kAudioDevicePropertyDeviceIsAlive)
       try watch(device, kAudioDevicePropertyNominalSampleRate)
+      try watch(device, kAudioDevicePropertyStreamConfiguration, scope: kAudioDevicePropertyScopeInput)
       configurationObserver = NotificationCenter.default.addObserver(
         forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: .main
       ) { [weak self] _ in
@@ -196,7 +216,7 @@ final class AnalyzerCapture: NSObject, FlutterStreamHandler {
       engine.stop()
     }
     tapInstalled = false
-    engine = nil; inputDevice = nil; inputRate = 0
+    engine = nil; inputDevice = nil; inputRate = 0; inputChannels = 0
   }
 
   deinit {
@@ -249,10 +269,53 @@ private enum AdiAudio {
     return UnsafeMutableAudioBufferListPointer(storage.assumingMemoryBound(to: AudioBufferList.self))
       .reduce(0) { $0 + $1.mNumberChannels }
   }
+  static func descriptor(_ device: AudioDeviceID) -> AdiCaptureTarget.Descriptor {
+    let uid = string(device, kAudioDevicePropertyDeviceUID) ?? ""
+    return AdiCaptureTarget.Descriptor(
+      name: string(device, kAudioObjectPropertyName) ?? "",
+      serial: string(device, kAudioObjectPropertySerialNumber) ?? registrySerial(uid: uid),
+      identifiers: [uid, string(device, kAudioDevicePropertyModelUID) ?? ""])
+  }
+
+  // Resolve only the registry engine belonging to this CoreAudio UID. Searching
+  // all USB devices by model would associate the wrong unit with equal models.
+  static func registrySerial(uid: String) -> String? {
+    guard !uid.isEmpty else { return nil }
+    for serviceClass in ["IOAudioEngine", "IOAudioDevice"] {
+      var iterator: io_iterator_t = 0
+      guard IOServiceGetMatchingServices(kIOMainPortDefault,
+        IOServiceMatching(serviceClass), &iterator) == KERN_SUCCESS else { continue }
+      defer { IOObjectRelease(iterator) }
+      while case let entry = IOIteratorNext(iterator), entry != 0 {
+        defer { IOObjectRelease(entry) }
+        func property(_ node: io_registry_entry_t, _ key: String) -> String? {
+          IORegistryEntryCreateCFProperty(node, key as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? String
+        }
+        guard ["IOAudioEngineGlobalUniqueID", "IOAudioDeviceUID"].contains(where: {
+          property(entry, $0) == uid
+        }) else { continue }
+        var node = entry
+        IOObjectRetain(node)
+        defer { IOObjectRelease(node) }
+        while true {
+          if let serial = property(node, "USB Serial Number"), !serial.isEmpty { return serial }
+          var parent: io_registry_entry_t = 0
+          guard IORegistryEntryGetParentEntry(node, kIOServicePlane, &parent) == KERN_SUCCESS else { break }
+          IOObjectRelease(node)
+          node = parent
+        }
+      }
+    }
+    return nil
+  }
+
   static func isAdi(_ device: AudioDeviceID) -> Bool {
     uint(device, kAudioDevicePropertyDeviceIsAlive) == 1 &&
       uint(device, kAudioDevicePropertyTransportType) == kAudioDeviceTransportTypeUSB &&
-      string(device, kAudioObjectPropertyName)?.localizedCaseInsensitiveContains("ADI-2") == true
+      string(device, kAudioObjectPropertyName)?.range(
+        of: "(^|[^a-z0-9])adi[- ]?2($|[^a-z0-9])",
+        options: [.regularExpression, .caseInsensitive]) != nil
   }
   static func currentDevice(_ unit: AudioUnit) -> AudioDeviceID? {
     var device: AudioDeviceID = 0, size = UInt32(MemoryLayout<AudioDeviceID>.size)
@@ -273,3 +336,64 @@ private enum AdiAudio {
   }
 }
 
+
+// Pure selection logic; the native regression harness uses these same functions.
+enum AdiCaptureTarget {
+  struct Descriptor {
+    let name: String
+    let serial: String?
+    let identifiers: [String]
+  }
+
+  static func serialInName(_ text: String) -> String? {
+    guard let range = text.range(of: #"\(\d+\)"#, options: .regularExpression) else { return nil }
+    return String(text[range].dropFirst().dropLast())
+  }
+
+  static func model(_ text: String) -> String? {
+    guard let range = text.range(
+      of: #"ADI[-_ ]?2(?:/4|_4)?[-_ ]+(?:DAC|Pro)(?:[-_ ]+(?:EX|SE))?"#,
+      options: [.regularExpression, .caseInsensitive]) else { return nil }
+    return text[range].lowercased().filter { $0.isLetter || $0.isNumber }
+  }
+
+  static func logLabel(_ device: Descriptor, target: String? = nil) -> String {
+    let serial = serialInName(device.name) ?? serialInName(target ?? "") ??
+      device.serial?.trimmingCharacters(in: .whitespacesAndNewlines)
+    // Never log a driver name or UID verbatim: both can contain full serials.
+    let suffix = serial.map { String($0.filter { $0.isNumber }.suffix(2)) } ?? ""
+    let labels = ["adi2pro": "ADI-2 Pro", "adi2proex": "ADI-2 Pro EX",
+                  "adi2dac": "ADI-2 DAC", "adi24proex": "ADI-2/4 Pro EX",
+                  "adi24prose": "ADI-2/4 Pro SE"]
+    return (labels[model(device.name) ?? ""] ?? "ADI-2") + (suffix.isEmpty ? "" : " ..." + suffix)
+  }
+
+  static func score(_ device: Descriptor, target: String?) -> Int {
+    guard let target = target else { return 1 }
+    // A shortened display label is not a transport identity. Dart restores it
+    // from the stable serial key before calling native capture.
+    if target.contains("…") || target.contains("...") { return 0 }
+    if let wanted = serialInName(target) {
+      // The CoreAudio name explicitly identifies the input. A driver serial
+      // property may describe a different registry layer or contain whitespace.
+      if let named = serialInName(device.name) { return named == wanted ? 2 : 0 }
+      if device.serial?.trimmingCharacters(in: .whitespacesAndNewlines) == wanted { return 2 }
+      // UID and ModelUID formats vary by driver. Require complete numeric
+      // tokens, so serial 001 never matches 1001 or a channel suffix.
+      let pattern = "(?<![0-9])" + NSRegularExpression.escapedPattern(for: wanted) + "(?![0-9])"
+      if device.identifiers.contains(where: { $0.range(of: pattern, options: .regularExpression) != nil }) {
+        return 2
+      }
+      // A known serial must never fall back to another unit of the same model.
+      return 0
+    }
+    guard let wanted = model(target), wanted == model(device.name) else { return 0 }
+    return 1
+  }
+
+  static func select<T>(_ devices: [T], target: String?, describe: (T) -> Descriptor) -> [T] {
+    let ranked = devices.map { ($0, score(describe($0), target: target)) }
+    let best = ranked.map { $0.1 }.max() ?? 0
+    return best == 0 ? [] : ranked.filter { $0.1 == best }.map { $0.0 }
+  }
+}

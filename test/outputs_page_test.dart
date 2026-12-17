@@ -1,3 +1,5 @@
+import 'support/desktop_typography.dart';
+
 import 'package:adi2_remote/easy/easy_layout.dart';
 
 import 'dart:math' as math;
@@ -70,6 +72,7 @@ class _Controller extends Adi2Controller {
 }
 
 void main() {
+  setUpAll(loadDesktopFonts);
   late _Controller controller;
   late AppLanguage previousLanguage;
   const phones = Adi2Addr.ph12;
@@ -173,6 +176,31 @@ void main() {
               ),
             )
             .toList();
+        final sourceTile = find
+            .ancestor(
+              of: find.descendant(
+                of: key('output-tiles'),
+                matching: find.text(tr('Quelle')),
+              ),
+              matching: find.byType(InkWell),
+            )
+            .first;
+        expect(tester.widget<InkWell>(sourceTile).onTap, isNull);
+        // The shared Phones rule must keep the app's short status readable,
+        // and use live Line data even if Phones reports a stale source.
+        controller.values[(phones, OutIdx.source)] = 2;
+        for (final source in [1, 2, 0]) {
+          controller.values[(line, OutIdx.source)] = source;
+          controller.notifyListeners();
+          await tester.pumpAndSettle();
+          expect(
+            find.descendant(
+              of: sourceTile,
+              matching: find.text(controller.formatOutputSource(line)),
+            ),
+            findsOneWidget,
+          );
+        }
         final upper = materials(key('output-volume-buttons'));
         final shape = upper.first.shape! as RoundedRectangleBorder;
         expect(shape.side, const BorderSide(color: Palette.line));
@@ -545,15 +573,18 @@ void main() {
     final last = find.byWidgetPredicate(
       (w) => w is ParamTile && w.address == Adi2Addr.device && w.def.index == 9,
     );
-    expect(last.hitTestable(), findsOneWidget);
+    // The divider can put the tile's center in the gap above its choices.
+    // Check the actual operating target rather than that decorative space.
+    final on = find.descendant(of: last, matching: find.text('An'));
+    expect(on.hitTestable(), findsOneWidget);
     expect(tester.getBottomRight(last).dy, lessThanOrEqualTo(914 - 34));
-    await tester.tap(find.descendant(of: last, matching: find.text('An')));
+    await tester.tap(on);
     await tester.pumpAndSettle();
     expect(controller.writes.last, (Adi2Addr.device, 9, 1));
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Bass + nutzt setEq, aktiviert zuerst und folgt Zielwerten', (
+  testWidgets('Bass bleibt gesperrt bis zum Einschalten und folgt EQ-Zielen', (
     tester,
   ) async {
     final bass = eqBands.firstWhere((b) => b.isBassTreble);
@@ -564,6 +595,18 @@ void main() {
     final opacity = find.ancestor(of: settings, matching: find.byType(Opacity));
     expect(tester.widget<Opacity>(opacity).opacity, 0.45);
     expect(find.text('+2,0 dB'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('Bass-plus')));
+    await tester.longPress(find.byKey(const ValueKey('Bass-minus')));
+    await tester.pump();
+    expect(controller.calls, isEmpty);
+    expect(find.text('+2,0 dB'), findsOneWidget);
+    await tester.longPress(settings);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(Switch));
+    await tester.pump();
+    expect(controller.writes, [(phones + 1, EqIdx2.btEnable, 1)]);
+    Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('Bass-plus')));
     await tester.pump();
     expect(controller.calls, [
@@ -685,11 +728,17 @@ void main() {
               );
               expect(tester.widget<Opacity>(opacity).opacity, 0.45);
             }
+            final gain = offline.eqValue(out.address + 1, eqBands[5].gainIdx);
             await tester.tap(find.byKey(const ValueKey('Bass-plus')));
             await tester.pumpAndSettle();
-            expect(offline.value(out.address + 1, 20), 1);
+            expect(offline.value(out.address + 1, 20), 0);
+            expect(offline.eqValue(out.address + 1, eqBands[5].gainIdx), gain);
             await tester.tap(find.text('Settings'));
             await tester.pumpAndSettle();
+            expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+            await tester.tap(toggle);
+            await tester.pump();
+            expect(offline.value(out.address + 1, 20), 1);
             expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
             expect(tester.takeException(), isNull);
             await tester.pumpWidget(const SizedBox());
@@ -892,7 +941,16 @@ void main() {
         expect(find.text('+2,0 dB'), findsOneWidget);
         expect(find.text('L 25'), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('Bass-plus')));
+        expect(offline.value(line + 1, EqIdx2.btEnable), 0);
+        expect(offline.eqValue(line + 1, 21), 4);
+        await tester.longPress(find.byKey(const ValueKey('Bass-settings')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byType(Switch));
+        await tester.pump();
         expect(offline.value(line + 1, EqIdx2.btEnable), 1);
+        Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('Bass-plus')));
         expect(offline.eqValue(line + 1, 21), 5);
         expect(offline.value(line + 1, 21), 4);
         await tester.pump(const Duration(milliseconds: 50));

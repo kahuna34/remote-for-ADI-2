@@ -40,7 +40,7 @@ List<int> loopbackOccupants(Adi2Controller ctrl, int address, int pair) => [
 ];
 
 /// Erstes freies USB-Paar für einen Ausgang, dessen Loopback gerade
-/// eingeschaltet wird; 5/6 nur im Mehrkanalmodus. Ist alles belegt, bleibt es
+/// eingeschaltet wird; 3/4 und 5/6 nur im Mehrkanalmodus. Ist alles belegt, bleibt es
 /// bei [fallback] (der bisherige Belegungshinweis greift dann).
 int firstFreeLoopbackPair(
   Adi2Controller ctrl,
@@ -48,7 +48,7 @@ int firstFreeLoopbackPair(
   required bool stereo,
   int fallback = 0,
 }) {
-  for (var pair = 0; pair < (stereo ? 2 : 3); pair++) {
+  for (var pair = 0; pair < (stereo ? 1 : 3); pair++) {
     if (loopbackOccupants(ctrl, address, pair).isEmpty) return pair;
   }
   return fallback;

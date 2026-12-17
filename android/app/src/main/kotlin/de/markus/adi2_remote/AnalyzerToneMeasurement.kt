@@ -4,6 +4,7 @@ import kotlin.math.*
 
 /** The actual self-test measurement, also executable on a plain JVM. No FFT or UI ballistics. */
 internal class AnalyzerToneMeasurement(val rate: Int, val resolution: Int, val index: Int) {
+    init { require(index in 1 until (31 * resolution / 3 + 2)) { "AC sine band required" } }
     val frequency = AnalyzerFilterBank.centre(index, resolution)
     val settling = maxOf(0.8, (if (frequency < 40) 40 else 20) / frequency,
         6 / (frequency * (10.0.pow(0.3 / resolution) - 1)))

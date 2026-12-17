@@ -11,11 +11,20 @@
       "bundleIdentifier": "de.markus.adi2Remote",
       "developerName": "Kahuna Labs",
       "subtitle": "Remote control for ADI-2 DAC, ADI-2 Pro and ADI-2/4 Pro",
-      "localizedDescription": "Remote control for the RME ADI-2 DAC, ADI-2 Pro, ADI-2 Pro EX, ADI-2/4 Pro SE and ADI-2/4 Pro EX over USB or Wi-Fi (via Remote for ADI-2 Host on Mac/Windows). Outputs and volume, parametric EQ, device settings, setups, analyzer and a custom control panel. Free and open source (GPL-3.0). RME and ADI-2 are trademarks of RME Intelligent Audio Solutions.",
+      "localizedDescription": "Control compatible ADI-2 devices over USB or through Remote for ADI-2 Host. Volume, EQ, setups and analyzer, with multiple devices per host and browser access. Free and open source (GPL-3.0).",
       "iconURL": "https://raw.githubusercontent.com/kahuna34/remote-for-ADI-2/main/assets/images/app_icon.png",
       "tintColor": "#2E7BD6",
       "category": "utilities",
       "versions": [
+        {
+          "version": "1.4.0",
+          "buildVersion": "12",
+          "date": "2026-12-17",
+          "localizedDescription": "Version 1.4.0: multiple ADI-2 devices per host, browser access, clearer analyzer sources and more reliable connections.",
+          "downloadURL": "https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-iPhone-1.4.0.ipa",
+          "size": 9743782,
+          "minOSVersion": "15.0"
+        },
         {
           "version": "1.3.0",
           "buildVersion": "10",
@@ -43,7 +52,13 @@
           "NSAppleMusicUsageDescription": "Shows the current Apple Music track and controls playback.",
           "NSLocalNetworkUsageDescription": "Connects to Remote for ADI-2 Host on your computer over Wi-Fi."
         }
-      }
+      },
+      "version": "1.4.0",
+      "buildVersion": "12",
+      "versionDate": "2026-12-17",
+      "versionDescription": "Version 1.4.0: multiple ADI-2 devices per host, browser access, clearer analyzer sources and more reliable connections.",
+      "downloadURL": "https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-iPhone-1.4.0.ipa",
+      "size": 9743782
     }
   ],
   "news": []

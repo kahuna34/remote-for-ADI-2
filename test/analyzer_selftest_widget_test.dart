@@ -215,7 +215,7 @@ void main() {
       await show(tester);
       await confirm(tester);
       await tester.pumpAndSettle(const Duration(milliseconds: 50));
-      expect(session.results.length, 206);
+      expect(session.results.length, 220);
       expect(device.values, original);
       expect(session.restored, isTrue);
       await reveal(tester, find.text('Gesamtnote: OK'));

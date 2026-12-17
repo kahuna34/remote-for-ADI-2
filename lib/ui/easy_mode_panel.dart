@@ -30,10 +30,10 @@ String easyTileTitle(EasyTile tile, Adi2Controller ctrl) {
           : trf('Setup {n}', {'n': tile.param}),
     EasyTileType.eqPreset => ctrl.presetName((tile.param as int) - 1),
     EasyTileType.sourceDirect => trf('Quelle {name}', {
-      'name': outputParams(
-        ctrl.variant!,
-        phones: false,
-      ).firstWhere((d) => d.index == OutIdx.source).format(tile.param as int),
+      'name': ctrl.formatOutputSource(
+        tile.output ?? ctrl.selectedOutput ?? Adi2Addr.line,
+        raw: tile.param as int,
+      ),
     }),
     EasyTileType.toggleOutputs => tr('Ausgänge umschalten'),
     EasyTileType.basicMode => trf('Basic Mode {name}', {
@@ -103,13 +103,22 @@ Widget _easyFace(
   IconData? icon,
   bool active = false,
   Color accent = Palette.amber,
+  String? disabledReason,
 }) => LayoutBuilder(
   builder: (context, box) {
-    final label = buttonLabelStyle(context);
-    final status = buttonStatusStyle(
-      context,
-      active: active,
-    ).copyWith(color: active ? accent : Palette.text);
+    final label = buttonLabelStyle(context).copyWith(
+      decoration: disabledReason != null ? TextDecoration.lineThrough : null,
+    );
+    final status =
+        buttonStatusStyle(
+          context,
+          active: active && disabledReason == null,
+        ).copyWith(
+          color: active && disabledReason == null ? accent : Palette.text,
+          decoration: disabledReason != null
+              ? TextDecoration.lineThrough
+              : null,
+        );
     final scale = MediaQuery.textScalerOf(context);
     final height =
         (icon == null ? 0 : 24) +
@@ -129,7 +138,9 @@ Widget _easyFace(
                     child: Icon(
                       icon,
                       size: 20,
-                      color: active ? accent : Palette.muted,
+                      color: active && disabledReason == null
+                          ? accent
+                          : Palette.muted,
                     ),
                   ),
                 ),
@@ -238,8 +249,25 @@ extension _EasyOutputs on _OutputsPageState {
     final paramIndex = _easyParamIndex(t);
     final locked = c.valueOr(a, OutIdx.lockVolume, 0) != 0;
     final fixedRef = t == EasyTileType.refLevel && _fixedRef(o);
+    final followsFilter =
+        paramIndex == OutIdx.daFilter && c.outputDaFilterFollowsLine(a);
+    final followsSource =
+        paramIndex == OutIdx.source && c.outputSourceFollowsLine(a);
+    final sourceReason = a == Adi2Addr.ph12 && followsSource
+        ? null
+        : paramIndex == OutIdx.source &&
+              (followsSource || t == EasyTileType.sourceDirect)
+        ? c.sourceDisabledReason(a, tile.param is int ? tile.param as int : 0)
+        : null;
     final unavailable =
+        followsFilter ||
+        followsSource ||
+        t == EasyTileType.sourceDirect &&
+            c.isParamValueDisabled(a, OutIdx.source, tile.param as int) ||
         !fixedRef && paramIndex != null && c.value(a, paramIndex) == null;
+    final toneDisabled =
+        {EasyTileType.bass, EasyTileType.treble}.contains(t) &&
+        c.valueOr(a + 1, EqIdx2.btEnable, 1) == 0;
     final active = switch (t) {
       EasyTileType.mute => c.valueOr(a, OutIdx.mute, 0) != 0 || c.autoMuted(a),
       EasyTileType.dim ||
@@ -267,7 +295,9 @@ extension _EasyOutputs on _OutputsPageState {
     const foreground = Palette.text;
     final title = easyTileTitle(tile, c);
     final edit = widget.onEditTile;
-    final longPress = _easyLongPress(tile, o, outs);
+    final longPress = sourceReason == null && !followsFilter
+        ? _easyLongPress(tile, o, outs)
+        : null;
     final repeatStep = switch (easyLongPressAction(t)) {
       EasyLongPressAction.volumeDown => -5,
       EasyLongPressAction.volumeUp => 5,
@@ -333,7 +363,7 @@ extension _EasyOutputs on _OutputsPageState {
                   muted: c.valueOr(a, OutIdx.mute, 0) != 0 || c.autoMuted(a),
                   enabled: !locked && edit == null,
                   onChanged: (db) => c.setVolume(a, (db * 10).round()),
-                  onRelease: () => _onRelease(o),
+                  onCancel: () => c.stopVolumeRamp(a),
                   levelText: _levelText(
                     c.variant!,
                     a,
@@ -359,7 +389,12 @@ extension _EasyOutputs on _OutputsPageState {
         EasyTileType.link ||
         EasyTileType.eqEnable => tr(active ? 'An' : 'Aus'),
         EasyTileType.crossfeed =>
-          outputParams(c.variant!, phones: o.phones, ess: c.hasEss)
+          outputParams(
+                c.variant!,
+                phones: o.phones,
+                ess: c.hasEss,
+                basicMode: c.reportedBasicMode,
+              )
               .firstWhere((d) => d.index == OutIdx.crossfeed)
               .format(c.valueOr(a, OutIdx.crossfeed, 0)),
         EasyTileType.volumeUp ||
@@ -379,10 +414,17 @@ extension _EasyOutputs on _OutputsPageState {
         ),
         EasyTileType.balance => _easyBalanceValue(o),
         EasyTileType.refLevel when fixedRef => '',
-        EasyTileType.refLevel || EasyTileType.daFilter || EasyTileType.source =>
+        EasyTileType.source => c.formatOutputSource(a),
+        EasyTileType.daFilter => c.formatOutputDaFilter(a),
+        EasyTileType.refLevel =>
           unavailable
               ? tr('wie Line')
-              : outputParams(c.variant!, phones: o.phones, ess: c.hasEss)
+              : outputParams(
+                      c.variant!,
+                      phones: o.phones,
+                      ess: c.hasEss,
+                      basicMode: c.reportedBasicMode,
+                    )
                     .firstWhere((d) => d.index == paramIndex)
                     .format(c.valueOr(a, paramIndex!, 0)),
         _ => tile.hasOutput ? o.name : '',
@@ -428,6 +470,22 @@ extension _EasyOutputs on _OutputsPageState {
               unavailable,
             );
           }
+          // Host: Bass, Treble und Balance als Slider wie in der Hauptansicht.
+          if (stepper &&
+              hostHasInterface &&
+              {
+                EasyTileType.bass,
+                EasyTileType.treble,
+                EasyTileType.balance,
+              }.contains(t)) {
+            return _easyHostSlider(
+              tile,
+              index,
+              o,
+              tile.hostSliderUpright,
+              !unavailable && !toneDisabled && widget.onEditTile == null,
+            );
+          }
           if (stepper) {
             return _easyStepper(
               tile,
@@ -436,13 +494,35 @@ extension _EasyOutputs on _OutputsPageState {
               title,
               value,
               tall,
-              unavailable || locked && volumeAction,
+              unavailable || toneDisabled || locked && volumeAction,
             );
           }
           if (segmented) {
             return _easySegments(tile, index, o, outs, tall, unavailable);
           }
           if (t == EasyTileType.volumeUp || t == EasyTileType.volumeDown) {
+            // Host: eine mittige Beschriftung wie in der Hauptansicht.
+            if (hostHasInterface) {
+              return Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      style: ts(
+                        16,
+                        weight: 600,
+                        color: unavailable || locked
+                            ? Palette.muted
+                            : Palette.text,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
             return _easySoftFace(context, title, value, icon);
           }
           return _easyFace(
@@ -452,111 +532,160 @@ extension _EasyOutputs on _OutputsPageState {
             icon: icon,
             active: active,
             accent: accent,
+            disabledReason: sourceReason,
           );
         },
       );
     }
-    return Material(
-      key: ValueKey('easy-tile-$index'),
-      color: background,
-      shape: _controlShape.copyWith(
-        side: BorderSide(color: active ? accent : Palette.line),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          GestureDetector(
-            onLongPressStart: canRepeat
-                ? (_) => _startRepeat(a, repeatStep)
-                : suppressHoldTap
-                ? (_) {}
-                : null,
-            onLongPressEnd: canRepeat ? (_) => _stopRepeat(a) : null,
-            onLongPressCancel: canRepeat ? () => _stopRepeat(a) : null,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(10),
-              onTap: edit != null
-                  ? () => edit(index)
-                  : unavailable ||
-                        locked && volumeAction ||
-                        t == EasyTileType.volumeRing ||
-                        segmented ||
-                        stepper && !volumeAction
-                  ? null
-                  : () => _easyAction(tile, o, outs),
-              onLongPress: longPress,
-              child: Padding(
-                // Output segments own every point of the operating tile.
-                // Editor controls overlay the surface without shifting content.
-                padding: edit == null && t == EasyTileType.outputSelect
-                    ? EdgeInsets.zero
-                    : const EdgeInsets.all(2),
-                child: edit != null ? IgnorePointer(child: child) : child,
-              ),
-            ),
+    return SourceOption(
+      reason: sourceReason,
+      child: Material(
+        key: ValueKey('easy-tile-$index'),
+        color: sourceReason != null ? Palette.bg : background,
+        shape: _controlShape.copyWith(
+          side: BorderSide(
+            color: active && sourceReason == null ? accent : Palette.line,
           ),
-          if (edit == null && longPress != null && t != EasyTileType.volumeRing)
-            const Positioned(
-              top: 3,
-              right: 3,
-              child: IgnorePointer(
-                child: Icon(Icons.more_horiz, size: 14, color: Palette.muted),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            GestureDetector(
+              onLongPressStart: canRepeat
+                  ? (_) => _startRepeat(a, repeatStep)
+                  : suppressHoldTap
+                  ? (_) {}
+                  : null,
+              onLongPressEnd: canRepeat ? (_) => _stopRepeat(a) : null,
+              onLongPressCancel: canRepeat ? () => _stopRepeat(a) : null,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: edit != null
+                    ? () => edit(index)
+                    : unavailable ||
+                          locked && volumeAction ||
+                          t == EasyTileType.volumeRing ||
+                          segmented ||
+                          stepper && !volumeAction
+                    ? null
+                    : () => _easyAction(tile, o, outs),
+                onLongPress: longPress,
+                onSecondaryTap: longPress,
+                child: Padding(
+                  // Output segments own every point of the operating tile.
+                  // Editor controls overlay the surface without shifting content.
+                  padding: edit == null && t == EasyTileType.outputSelect
+                      ? EdgeInsets.zero
+                      : const EdgeInsets.all(2),
+                  child: Opacity(
+                    opacity: toneDisabled || followsFilter ? 0.45 : 1,
+                    child: edit != null ? IgnorePointer(child: child) : child,
+                  ),
+                ),
               ),
             ),
-          if (edit != null && widget.onPinTile != null)
-            Positioned(
-              top: 0,
-              left: 0,
-              child: IconButton(
-                key: ValueKey('easy-pin-$index'),
-                tooltip: tile.pinned
-                    ? tr('Kachel lösen')
-                    : tr('Kachel fixieren'),
-                isSelected: tile.pinned,
-                constraints: BoxConstraints.tightFor(
-                  width: 28,
-                  height: flatEditor ? 16 : 28,
+            if (edit == null &&
+                longPress != null &&
+                t != EasyTileType.volumeRing)
+              if (easyDesktopPointer)
+                // Maus: die Punkte öffnen die Zusatzfunktion per Klick.
+                Positioned(
+                  top: 0,
+                  right: 0,
+                  child: Tooltip(
+                    message: tr('Weitere Einstellungen'),
+                    child: InkWell(
+                      key: ValueKey('easy-more-$index'),
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: longPress,
+                      child: const SizedBox(
+                        width: 30,
+                        height: 22,
+                        child: Icon(
+                          Icons.more_horiz,
+                          size: 16,
+                          color: Palette.muted,
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              else
+                const Positioned(
+                  top: 3,
+                  right: 3,
+                  child: IgnorePointer(
+                    child: Icon(
+                      Icons.more_horiz,
+                      size: 14,
+                      color: Palette.muted,
+                    ),
+                  ),
                 ),
-                padding: EdgeInsets.zero,
-                style: IconButton.styleFrom(
-                  minimumSize: Size(28, flatEditor ? 16 : 28),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            if (edit != null && widget.onPinTile != null)
+              Positioned(
+                top: 0,
+                left: 0,
+                child: IconButton(
+                  key: ValueKey('easy-pin-$index'),
+                  tooltip: tile.pinned
+                      ? tr('Kachel lösen')
+                      : tr('Kachel fixieren'),
+                  isSelected: tile.pinned,
+                  constraints: BoxConstraints.tightFor(
+                    width: 28,
+                    height: flatEditor ? 16 : 28,
+                  ),
+                  padding: EdgeInsets.zero,
+                  style: IconButton.styleFrom(
+                    minimumSize: Size(28, flatEditor ? 16 : 28),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  iconSize: flatEditor ? 14 : 16,
+                  color: tile.pinned ? Palette.amber : foreground,
+                  icon: Icon(
+                    tile.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                  ),
+                  onPressed: () => widget.onPinTile!(index),
                 ),
-                iconSize: flatEditor ? 14 : 16,
-                color: tile.pinned ? Palette.amber : foreground,
-                icon: Icon(
-                  tile.pinned ? Icons.push_pin : Icons.push_pin_outlined,
-                ),
-                onPressed: () => widget.onPinTile!(index),
               ),
-            ),
-          if (edit != null)
-            Positioned(
-              top: 0,
-              right: 0,
-              child: IconButton(
-                key: ValueKey('easy-edit-$index'),
-                tooltip: tr('Kachel bearbeiten'),
-                constraints: BoxConstraints.tightFor(
-                  width: 28,
-                  height: flatEditor ? 16 : 28,
+            if (edit != null)
+              Positioned(
+                top: 0,
+                right: 0,
+                child: IconButton(
+                  key: ValueKey('easy-edit-$index'),
+                  tooltip: tr('Kachel bearbeiten'),
+                  constraints: BoxConstraints.tightFor(
+                    width: 28,
+                    height: flatEditor ? 16 : 28,
+                  ),
+                  padding: EdgeInsets.zero,
+                  style: IconButton.styleFrom(
+                    minimumSize: Size(28, flatEditor ? 16 : 28),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  iconSize: flatEditor ? 14 : 16,
+                  color: foreground,
+                  icon: const Icon(Icons.edit_outlined),
+                  onPressed: () => edit(index),
                 ),
-                padding: EdgeInsets.zero,
-                style: IconButton.styleFrom(
-                  minimumSize: Size(28, flatEditor ? 16 : 28),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                iconSize: flatEditor ? 14 : 16,
-                color: foreground,
-                icon: const Icon(Icons.edit_outlined),
-                onPressed: () => edit(index),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
+
+  Widget _easySettingsLabel(
+    EasyTile tile,
+    OutputInfo output,
+    List<OutputInfo> outs,
+    Widget child,
+  ) => hostHasInterface
+      ? InkWell(onTap: _easyLongPress(tile, output, outs), child: child)
+      : child;
 
   String _easyBalanceValue(OutputInfo o) {
     return formatBalance(c.valueOr(o.address, OutIdx.balance, 0));
@@ -637,7 +766,15 @@ extension _EasyOutputs on _OutputsPageState {
         ).copyWith(fontSize: buttonStatusStyle(context).fontSize! * textScale),
         key: ValueKey('easy-step-$index-value'),
       );
-      final titleLine = _easyText(title, buttonLabelStyle(context));
+      Widget settingsArea(Widget child) => hostHasInterface
+          ? InkWell(
+              onTap: _easyLongPress(tile, o, outputsFor(c.variant!)),
+              child: child,
+            )
+          : child;
+      final titleLine = settingsArea(
+        _easyText(title, buttonLabelStyle(context)),
+      );
       if (tall &&
           {EasyTileType.bass, EasyTileType.treble}.contains(tile.type)) {
         return Column(
@@ -645,19 +782,21 @@ extension _EasyOutputs on _OutputsPageState {
           children: [
             Expanded(child: titleLine),
             button(1),
-            Expanded(child: valueLine),
+            Expanded(child: settingsArea(valueLine)),
             button(-1),
           ],
         );
       }
       // Keep the value key on the actual status line for inspection.
       final centerWithKey = Expanded(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Flexible(child: titleLine),
-            if (value.isNotEmpty) Flexible(child: valueLine),
-          ],
+        child: settingsArea(
+          Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Flexible(child: _easyText(title, buttonLabelStyle(context))),
+              if (value.isNotEmpty) Flexible(child: valueLine),
+            ],
+          ),
         ),
       );
       return Flex(
@@ -667,6 +806,55 @@ extension _EasyOutputs on _OutputsPageState {
       );
     },
   );
+
+  Widget _easyHostSlider(
+    EasyTile tile,
+    int index,
+    OutputInfo o,
+    bool tall,
+    bool enabled,
+  ) {
+    final a = o.address;
+    if (tile.type == EasyTileType.balance) {
+      final def = outputParams(
+        c.variant!,
+        phones: o.phones,
+        ess: c.hasEss,
+        basicMode: c.reportedBasicMode,
+      ).firstWhere((d) => d.index == OutIdx.balance);
+      return _HostControlSlider(
+        key: ValueKey(('easy-slider', index, c, a)),
+        raw: c.valueOr(a, def.index, def.def),
+        min: def.min,
+        max: def.max,
+        enabled: enabled && !c.hostReconnecting,
+        label: tr('Balance'),
+        name: 'easy-$index',
+        format: formatBalance,
+        onSettings: () => c.set(a, def.index, 0),
+        onReset: () => c.set(a, def.index, 0),
+        onWrite: (raw) => c.set(a, def.index, raw),
+      );
+    }
+    final band = tile.type == EasyTileType.bass ? eqBands[5] : eqBands.last;
+    return _HostControlSlider(
+      key: ValueKey(('easy-slider', index, c, a)),
+      raw: c.eqValue(a + 1, band.gainIdx) ?? 0,
+      min: eqGainMinRaw,
+      max: eqGainMaxRaw,
+      enabled: enabled && !c.hostReconnecting,
+      label: tr(band.label),
+      name: 'easy-$index',
+      format: fmtGain,
+      vertical: tall,
+      onSettings: () => _toneSheet(o, band),
+      onWrite: (raw) {
+        if (!c.hostReconnecting && c.valueOr(a + 1, EqIdx2.btEnable, 1) != 0) {
+          c.setEq(a + 1, band.gainIdx, raw);
+        }
+      },
+    );
+  }
 
   void _easyStep(EasyTile tile, OutputInfo o, int direction) {
     final a = o.address;
@@ -682,6 +870,7 @@ extension _EasyOutputs on _OutputsPageState {
           c.variant!,
           phones: o.phones,
           ess: c.hasEss,
+          basicMode: c.reportedBasicMode,
         ).firstWhere((d) => d.index == OutIdx.balance);
         c.set(
           a,
@@ -711,6 +900,7 @@ extension _EasyOutputs on _OutputsPageState {
       c.variant!,
       phones: o.phones,
       ess: c.hasEss,
+      basicMode: c.reportedBasicMode,
     ).firstWhere((d) => d.index == OutIdx.refLevel);
     final current = c.valueOr(o.address, OutIdx.refLevel, 0);
     final auto = c.value(o.address, OutIdx.autoRef);
@@ -738,7 +928,12 @@ extension _EasyOutputs on _OutputsPageState {
         children: [
           SizedBox(
             height: 24,
-            child: _easyText(title, buttonLabelStyle(context)),
+            child: _easySettingsLabel(
+              tile,
+              o,
+              outs,
+              _easyText(title, buttonLabelStyle(context)),
+            ),
           ),
           Expanded(
             child: Row(
@@ -758,6 +953,7 @@ extension _EasyOutputs on _OutputsPageState {
                               ? null
                               : () => _selectRef(o, n),
                           onLongPress: _easyLongPress(tile, o, outs),
+                          onSecondaryTap: _easyLongPress(tile, o, outs),
                           child: Ink(
                             decoration: BoxDecoration(
                               color: selected
@@ -842,16 +1038,27 @@ extension _EasyOutputs on _OutputsPageState {
         : outputParams(
             c.variant!,
             phones: o.phones,
+            ph34: o.address == Adi2Addr.ph34,
             ess: c.hasEss,
+            basicMode: c.reportedBasicMode,
           ).firstWhere((d) => d.index == _easyParamIndex(tile.type));
     if (unavailable) {
       return _easyFace(
         context,
         title: easyTileTitle(tile, c),
-        value: tr('wie Line'),
+        value:
+            tile.type == EasyTileType.source &&
+                c.outputSourceFollowsLine(o.address)
+            ? c.formatOutputSource(o.address)
+            : tile.type == EasyTileType.daFilter
+            ? c.formatOutputDaFilter(o.address)
+            : tr('wie Line'),
         icon: tile.type == EasyTileType.daFilter
             ? Icons.filter_alt_outlined
             : Icons.input,
+        disabledReason: tile.type == EasyTileType.source
+            ? c.sourceDisabledReason(o.address, 0)
+            : null,
       );
     }
     if (isOutput) {
@@ -877,13 +1084,14 @@ extension _EasyOutputs on _OutputsPageState {
                 Expanded(
                   child: InkWell(
                     key: ValueKey('easy-segment-$index-${out.address}'),
-                    onTap:
-                        widget.onEditTile != null ||
-                            disabled.contains(out.address)
+                    onTap: widget.onEditTile != null
                         ? null
+                        : disabled.contains(out.address)
+                        ? (hostHasInterface ? _phonesSheet : null)
                         : () => _selectEasyOutput(out.address),
                     // Keep the main view's Phones settings on long press.
                     onLongPress: _easyLongPress(tile, o, outs),
+                    onSecondaryTap: _easyLongPress(tile, o, outs),
                     child: Ink(
                       decoration: BoxDecoration(
                         color: out.address == o.address
@@ -929,7 +1137,9 @@ extension _EasyOutputs on _OutputsPageState {
     final options = {
       for (var n = def!.min; n <= def.max; n++) n: def.format(n),
     };
-    final current = c.valueOr(o.address, def.index, def.def);
+    final current = def.index == OutIdx.daFilter
+        ? c.outputDaFilterValue(o.address) ?? def.def
+        : c.valueOr(o.address, def.index, def.def);
     final disabledValues = {
       for (final n in options.keys)
         if (c.isParamValueDisabled(o.address, def.index, n)) n,
@@ -937,25 +1147,30 @@ extension _EasyOutputs on _OutputsPageState {
     return Column(
       children: [
         Flexible(
-          child: Center(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    tile.type == EasyTileType.daFilter
-                        ? Icons.filter_alt_outlined
-                        : Icons.input,
-                    size: 16,
-                    color: Palette.muted,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    easyTileTitle(tile, c),
-                    style: buttonLabelStyle(context),
-                  ),
-                ],
+          child: _easySettingsLabel(
+            tile,
+            o,
+            outs,
+            Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      tile.type == EasyTileType.daFilter
+                          ? Icons.filter_alt_outlined
+                          : Icons.input,
+                      size: 16,
+                      color: Palette.muted,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      easyTileTitle(tile, c),
+                      style: buttonLabelStyle(context),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -971,38 +1186,62 @@ extension _EasyOutputs on _OutputsPageState {
             children: [
               for (final entry in options.entries)
                 Expanded(
-                  child: TextButton(
-                    key: ValueKey('easy-segment-$index-${entry.key}'),
-                    style: TextButton.styleFrom(
-                      backgroundColor: current == entry.key
-                          ? Palette.amber.withValues(alpha: 0.14)
-                          : null,
-                      padding: const EdgeInsets.all(2),
-                      minimumSize: Size.zero,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        side: BorderSide(
-                          color: current == entry.key
-                              ? Palette.amber
-                              : Palette.line,
-                        ),
-                      ),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    onPressed:
-                        widget.onEditTile != null ||
-                            disabledValues.contains(entry.key)
-                        ? null
-                        : () => c.set(o.address, def.index, entry.key),
-                    child: _easyText(
-                      entry.value,
-                      buttonStatusStyle(
-                        context,
-                        active: current == entry.key,
-                      ).copyWith(
-                        color: disabledValues.contains(entry.key)
-                            ? Palette.muted.withValues(alpha: 0.45)
+                  child: SourceOption(
+                    reason: def.index == OutIdx.source
+                        ? c.sourceDisabledReason(o.address, entry.key)
+                        : null,
+                    child: TextButton(
+                      key: ValueKey('easy-segment-$index-${entry.key}'),
+                      style: TextButton.styleFrom(
+                        disabledForegroundColor: def.index == OutIdx.source
+                            ? Palette.text
                             : null,
+                        backgroundColor:
+                            def.index == OutIdx.source &&
+                                disabledValues.contains(entry.key)
+                            ? Palette.bg
+                            : current == entry.key
+                            ? Palette.amber.withValues(alpha: 0.14)
+                            : null,
+                        padding: const EdgeInsets.all(2),
+                        minimumSize: Size.zero,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          side: BorderSide(
+                            color:
+                                (def.index != OutIdx.source ||
+                                        !disabledValues.contains(entry.key)) &&
+                                    current == entry.key
+                                ? Palette.amber
+                                : Palette.line,
+                          ),
+                        ),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed:
+                          widget.onEditTile != null ||
+                              disabledValues.contains(entry.key)
+                          ? null
+                          : () => c.set(o.address, def.index, entry.key),
+                      child: _easyText(
+                        def.index == OutIdx.source
+                            ? c.formatOutputSource(o.address, raw: entry.key)
+                            : entry.value,
+                        buttonStatusStyle(
+                          context,
+                          active: current == entry.key,
+                        ).copyWith(
+                          color: disabledValues.contains(entry.key)
+                              ? def.index == OutIdx.source
+                                    ? Palette.text
+                                    : Palette.muted.withValues(alpha: 0.45)
+                              : null,
+                          decoration:
+                              def.index == OutIdx.source &&
+                                  disabledValues.contains(entry.key)
+                              ? TextDecoration.lineThrough
+                              : null,
+                        ),
                       ),
                     ),
                   ),
@@ -1118,7 +1357,13 @@ extension _EasyOutputs on _OutputsPageState {
     List<OutputInfo> outs,
   ) {
     final a = o.address;
-    final defs = outputParams(c.variant!, phones: o.phones, ess: c.hasEss);
+    final defs = outputParams(
+      c.variant!,
+      phones: o.phones,
+      ph34: a == Adi2Addr.ph34,
+      ess: c.hasEss,
+      basicMode: c.reportedBasicMode,
+    );
     switch (action) {
       case EasyLongPressAction.none ||
           EasyLongPressAction.volumeDown ||
@@ -1205,7 +1450,7 @@ extension _EasyOutputs on _OutputsPageState {
   }
 
   Future<void> _easySetupMenu(int n) async {
-    final action = await showModalBottomSheet<String>(
+    final action = await showDesktopPopup<String>(
       context: context,
       builder: (ctx) => SafeArea(
         child: Column(
@@ -1252,7 +1497,7 @@ extension _EasyOutputs on _OutputsPageState {
       case 'rename':
         final form = GlobalKey<FormState>();
         var edited = _easySetupName(n).characters.take(nameLength).toString();
-        final name = await showDialog<String>(
+        final name = await showDesktopDialog<String>(
           context: context,
           builder: (ctx) => AlertDialog(
             title: Text(tr('Umbenennen')),
@@ -1298,7 +1543,7 @@ extension _EasyOutputs on _OutputsPageState {
     String message,
     String button,
   ) async =>
-      await showDialog<bool>(
+      await showDesktopDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: Text(title),

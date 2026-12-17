@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../app_settings.dart';
 import '../protocol/adi2_params.dart';
@@ -16,7 +17,7 @@ class VolumeKeys {
     required this.output,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now {
-    _channel.setMethodCallHandler(_handle);
+    if (!kIsWeb) _channel.setMethodCallHandler(_handle);
     controller.addListener(_sync);
     AppSettings.instance.addListener(_sync);
   }
@@ -30,6 +31,7 @@ class VolumeKeys {
   DateTime? _lastUp, _lastDown;
 
   bool get _enabled =>
+      !kIsWeb &&
       !hostHasInterface &&
       !_disposed &&
       _foreground &&
@@ -63,6 +65,7 @@ class VolumeKeys {
   }
 
   Future<void> _sendEnabled(bool enabled) async {
+    if (kIsWeb) return;
     try {
       await _channel.invokeMethod<void>('setEnabled', enabled);
     } on MissingPluginException {
@@ -104,6 +107,6 @@ class VolumeKeys {
     _sync();
     controller.removeListener(_sync);
     AppSettings.instance.removeListener(_sync);
-    _channel.setMethodCallHandler(null);
+    if (!kIsWeb) _channel.setMethodCallHandler(null);
   }
 }

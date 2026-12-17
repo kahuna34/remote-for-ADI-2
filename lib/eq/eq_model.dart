@@ -177,6 +177,21 @@ int stepFreq(EqBandDef b, int f, int dir) {
   return r.clamp(b.minF, b.maxF);
 }
 
+/// Kleinster gerichteter Schritt auf dem Geräteraster für Desktop-+/−.
+int stepFreqFine(EqBandDef b, int f, int dir) {
+  if (dir == 0) return f.clamp(b.minF, b.maxF);
+  final up = dir > 0;
+  final int next;
+  if (b.freqStep100) {
+    next = (up ? f ~/ 100 + 1 : (f - 1) ~/ 100) * 100;
+  } else if (up) {
+    next = f < 2047 ? f + 1 : (f ~/ 10 + 1) * 10;
+  } else {
+    next = f <= 2047 ? f - 1 : math.max(2047, ((f - 1) ~/ 10) * 10);
+  }
+  return next.clamp(b.minF, b.maxF);
+}
+
 /// Frequenz auf das Geräteraster runden.
 int snapFreq(EqBandDef b, double f) {
   var r = f.round();

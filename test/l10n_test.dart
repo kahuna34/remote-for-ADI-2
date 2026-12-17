@@ -141,6 +141,7 @@ void main() {
         ...inputParams(v),
         ...outputParams(v, phones: false),
         ...outputParams(v, phones: true),
+        ...outputParams(v, phones: false, basicMode: 5),
         ...deviceParams(v),
       ]) {
         check(d.name);

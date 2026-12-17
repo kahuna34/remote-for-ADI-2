@@ -4,6 +4,38 @@ import kotlin.math.*
 
 /** Standalone JVM checks exercise the exact worker DSP without Android mocks. */
 fun main() {
+    for (rate in listOf(44100, 48000, 96000, 192000)) {
+        for (resolution in listOf(3, 6, 12)) {
+            check(abs(AnalyzerFilterBank.centre(1, resolution) - 15.8489319246) < 1e-8)
+            check(abs(AnalyzerFilterBank.centre(1 + resolution / 3, resolution) - 19.9526231497) < 1e-8)
+            check(AnalyzerFilterBank.centre(0, resolution) == 0.0)
+            val dc = AnalyzerFilterBank(rate, resolution)
+            val dcValue = if (rate == 44100) -0.5 else 1.0
+            repeat(rate * 6) { dc.process(0.0, dcValue) }
+            val levels = dc.levels()
+            check(abs(levels[0] - analyzerDb(abs(dcValue))) < .01) { "$rate/$resolution DC: ${levels[0]}" }
+            check(levels.drop(1).all { it < -100.0 }) { "$rate/$resolution DC leakage: ${levels.drop(1).max()}" }
+            val sine = AnalyzerFilterBank(rate, resolution)
+            val mixed = AnalyzerFilterBank(rate, resolution)
+            val hz = AnalyzerFilterBank.centre(1, resolution)
+            var minimum = 12.0
+            var maximum = -120.0
+            repeat(rate * 4) { i ->
+                val v = sin(2 * PI * hz * i / rate)
+                sine.process(v, -v)
+                mixed.process(.5 * v + .25, -.5 * v - .25)
+                if (i > rate * 3 && i % (rate / 60) == 0) {
+                    minimum = min(minimum, sine.levels()[1])
+                    maximum = max(maximum, sine.levels()[1])
+                }
+            }
+            check(abs(mixed.levels()[1] - sine.levels()[1] - analyzerDb(.5)) < .001)
+            check(sine.levels()[1] - sine.levels()[0] > 5.9)
+            check(sine.levels().indices.maxBy { sine.levels()[it] } == 1)
+            check(minimum > -.1 && maximum < .1) { "$rate/$resolution sine: $minimum..$maximum" }
+        }
+    }
+
     val fft = AnalyzerFft(48000, 2048)
     repeat(2048) { i ->
         val v = sin(2 * PI * 1500 * i / 48000)
@@ -39,9 +71,9 @@ fun main() {
             check(frames in 59..60) { "$rate $resolution: $frames frames" }
             val f = requireNotNull(latest)
             val bands = f["bandLevels"] as DoubleArray
-            check(bands.size == 29 * resolution / 3 + 1)
-            check(bands.indices.maxBy { bands[it] } == 16 * resolution / 3)
-            check(abs(bands[16 * resolution / 3]) < 0.1)
+            check(bands.size == 31 * resolution / 3 + 2)
+            check(bands.indices.maxBy { bands[it] } == 1 + 18 * resolution / 3)
+            check(abs(bands[1 + 18 * resolution / 3]) < 0.1)
             check(abs((f["peak"] as DoubleArray)[0]) < 0.02)
             check(abs((f["peak"] as DoubleArray)[1] + 6.0206) < 0.02)
             check((f["clipped"] as List<*>)[1] == false)
@@ -50,13 +82,13 @@ fun main() {
             check((f["bassBinHz"] as Double) < 6)
             dsp.resolution = if (resolution == 12) 3 else 12
             dsp.add(FloatArray(rate / 30 + 2).let { it.copyOf(it.size / 2 * 2) }, rate / 30 / 2 * 2) { next ->
-                check((next["bandLevels"] as DoubleArray).size == 29 * dsp.resolution / 3 + 1)
+                check((next["bandLevels"] as DoubleArray).size == 31 * dsp.resolution / 3 + 2)
             }
         }
     }
     for (resolution in listOf(3, 6, 12)) {
-        for (thirdBand in listOf(4, 10, 16, 25)) {
-            val index = thirdBand * resolution / 3
+        for (thirdBand in listOf(6, 12, 18, 27)) {
+            val index = 1 + thirdBand * resolution / 3
             val hz = AnalyzerFilterBank.centre(index, resolution)
             val dsp = AnalyzerDsp(48000, resolution)
             var reached: Double? = null
@@ -68,7 +100,7 @@ fun main() {
                     if ((f["bandLevels"] as DoubleArray)[index] >= -3 && reached == null) reached = (block + 1) * 1000.0 / 60
                 }
             }
-            check(reached != null && reached <= if (thirdBand == 4) 350 else if (thirdBand == 10) 100 else 50)
+            check(reached != null && reached <= if (thirdBand == 6) 350 else if (thirdBand == 12) 100 else 50)
             println("STEP,$resolution,$hz,$reached")
             // Compared to Dart in tools/analyzer_audit.dart (Float32 input).
             println("PARITY,$resolution,$thirdBand," + (latest!!["bandLevels"] as DoubleArray).joinToString(","))

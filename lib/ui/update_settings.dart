@@ -1,3 +1,5 @@
+import 'desktop/desktop_widgets.dart';
+
 import 'package:flutter/material.dart';
 
 import '../app_settings.dart';
@@ -31,7 +33,7 @@ class _UpdateSettingsState extends State<UpdateSettings> {
             final available = result?.status == UpdateStatus.available;
             return Column(
               children: [
-                SwitchListTile(
+                designSwitchListTile(
                   key: const ValueKey('update-check-switch'),
                   title: Text(tr('Automatisch nach Updates suchen')),
                   subtitle: Text(

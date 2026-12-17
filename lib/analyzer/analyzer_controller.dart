@@ -1,3 +1,5 @@
+import '../device/adi2_controller.dart';
+import '../desktop/window_resize.dart';
 import '../desktop/host_interface.dart';
 
 import 'dart:async';
@@ -8,8 +10,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 
 import 'analyzer_dsp.dart';
+import 'clip_hold.dart';
+import 'analyzer_multichannel.dart';
 import 'analyzer_calibration.dart';
-import 'linux_capture.dart';
+import 'linux_capture.dart'
+    if (dart.library.js_interop) 'linux_capture_web.dart';
 import '../dev/analyzer_selftest_diagnostics.dart';
 import '../app_settings.dart';
 import '../host/host_client.dart';
@@ -29,6 +34,7 @@ class AnalyzerController extends ChangeNotifier {
   bool get _isLinux => !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
   LinuxAnalyzerCapture? _linux;
   Future<T?> _invoke<T>(String method, [dynamic arguments]) async {
+    if (kIsWeb) return null;
     if (!_isLinux) return _method.invokeMethod<T>(method, arguments);
     final capture = _linux ??= LinuxAnalyzerCapture();
     switch (method) {
@@ -52,15 +58,33 @@ class AnalyzerController extends ChangeNotifier {
   }
 
   AnalyzerController({HostClient? host}) : _host = host, _requestedHost = host {
-    _hostReady = host?.connected == true && host?.analyzerAvailable == true;
+    _hostReady =
+        host?.connected == true &&
+        host?.analyzerAvailable == true &&
+        host?.deviceConnected == true &&
+        host?.deviceChanging != true;
+    _hostDeviceRevision = host?.deviceRevision ?? 0;
     _host?.addListener(_hostChanged);
     AppSettings.instance.addListener(_settingsChanged);
     analyzerDeveloperMode.addListener(_diagnosticsChanged);
     _applyBallistics(AppSettings.instance.analyzerBallistics);
     _applyPeakHoldDuration();
   }
+  Adi2Controller? _deviceController;
+
+  /// Share verified local/host capture metadata with every source picker.
+  void bindDeviceController(Adi2Controller? controller) {
+    if (identical(_deviceController, controller)) return;
+    _deviceController = controller;
+    controller?.updateAnalyzerCaptureChannels(
+      hasCaptureLayout ? captureChannels : null,
+    );
+  }
+
   HostClient? _host, _requestedHost;
+  int _sourceGeneration = 0;
   bool _hostReady = false, _hostSuspended = false;
+  int _hostDeviceRevision = 0;
   bool get viaHost => _host != null;
   bool get _localDesktop =>
       hostHasInterface &&
@@ -97,8 +121,28 @@ class AnalyzerController extends ChangeNotifier {
         _running &&
         _host?.connected == true &&
         _host?.reconnecting == false &&
+        _host?.deviceConnected == true &&
+        _host?.deviceChanging != true &&
         (_host?.analyzerVersion ?? 0) >= 2) {
       _host!.send('analyzer_start', _hostRequest);
+    }
+  }
+
+  /// Clip state survives view changes and has its own repaint/reset signal.
+  final clips = ClipHold(seconds: AppSettings.instance.analyzerClipHoldSeconds);
+  Object get captureClipMeter => ('capture', sourcePair);
+
+  void sampleCaptureClips() {
+    // Sample actual arrivals, never the interpolated repaint frames. This
+    // also makes reset reliable when capture pauses on a clipped frame.
+    if (frame != null && !inputRejected && !phoneMicrophone) {
+      for (var pair = 0; pair < captureChannels ~/ 2; pair++) {
+        final f = clipFrame(pair);
+        final revision = clipRevision(pair);
+        if (f != null && revision != null) {
+          clips.sample(('capture', pair), f.clipped, revision: revision);
+        }
+      }
     }
   }
 
@@ -108,9 +152,16 @@ class AnalyzerController extends ChangeNotifier {
   Object? _presentationState;
   @override
   void notifyListeners() {
+    sampleCaptureClips();
     final next = (
       status,
       frame == null,
+      pairFrame(0) == null,
+      // Pair availability can switch a derived meter to its own loopback.
+      pairFrame(1) == null,
+      pairFrame(2) == null,
+      pairFrame(3) == null,
+      hasFreshLevels,
       frame?.sampleRate,
       inputRejected,
       inputErrorCode,
@@ -124,6 +175,9 @@ class AnalyzerController extends ChangeNotifier {
       // Hidden diagnostics can change with capture frames, not presentation.
       analyzerDeveloperMode.value ? diagnosticText : null,
       hostPlatform,
+      captureChannels,
+      hasCaptureLayout,
+      sourcePair,
       viaHost,
       inputErrorDetail,
     );
@@ -140,14 +194,26 @@ class AnalyzerController extends ChangeNotifier {
     if (_disposed) return _operations;
     if (identical(_requestedHost, host)) return _operations;
     _requestedHost = host;
+    final generation = ++_sourceGeneration;
     // Source changes are capture barriers: stop the old source before assigning
     // the new one. Never leave a direct USB recording alive behind a host view.
     _operations = _operations.then((_) async {
+      // A newer request can supersede a host before this queue entry runs.
+      if (_disposed || generation != _sourceGeneration) return;
       await _stop();
-      if (_disposed) return;
+      if (_disposed || generation != _sourceGeneration) return;
       _host?.removeListener(_hostChanged);
       _host = host;
-      _hostReady = host?.connected == true && host?.analyzerAvailable == true;
+      captureChannels = 2;
+      hasCaptureLayout = false;
+      _deviceController?.updateAnalyzerCaptureChannels(null);
+      sourcePair = 0;
+      _hostReady =
+          host?.connected == true &&
+          host?.analyzerAvailable == true &&
+          host?.deviceConnected == true &&
+          host?.deviceChanging != true;
+      _hostDeviceRevision = host?.deviceRevision ?? 0;
       _hostSuspended = false;
       host?.addListener(_hostChanged);
       await _reconcile();
@@ -160,14 +226,31 @@ class AnalyzerController extends ChangeNotifier {
     final host = _host;
     if (host == null) return;
     if (host.reconnecting) {
+      hasCaptureLayout = false;
+      _deviceController?.updateAnalyzerCaptureChannels(null);
       _hostSuspended = true;
       _cancelHostDisplay();
       _frameAge.reset();
       _calibrationGeneration++;
       return;
     }
-    final ready = host.connected && host.analyzerAvailable;
-    final changed = ready != _hostReady;
+    final deviceChanged = _hostDeviceRevision != host.deviceRevision;
+    _hostDeviceRevision = host.deviceRevision;
+    final ready =
+        host.connected &&
+        host.analyzerAvailable &&
+        host.deviceConnected &&
+        !host.deviceChanging;
+    final changed = ready != _hostReady || deviceChanged;
+    if (deviceChanged) {
+      _calibrationGeneration++;
+      captureChannels = 2;
+      hasCaptureLayout = false;
+      _deviceController?.updateAnalyzerCaptureChannels(null);
+      sourcePair = 0;
+      clips.reset();
+      _hostSuspended = false;
+    }
     _hostReady = ready;
     if (_hostSuspended) {
       _hostSuspended = false;
@@ -184,7 +267,12 @@ class AnalyzerController extends ChangeNotifier {
   }
 
   void _hostEvent(Map<String, dynamic> data) {
-    if (_disposed || !_desired || !_running || _host?.reconnecting == true) {
+    if (_disposed ||
+        !_desired ||
+        !_running ||
+        _host?.reconnecting == true ||
+        _host?.deviceChanging == true ||
+        _host?.deviceConnected != true) {
       return;
     }
     if (data['type'] == 'analyzer_error') {
@@ -199,11 +287,27 @@ class AnalyzerController extends ChangeNotifier {
       return;
     }
     try {
-      var next = decodeHostAnalyzerFrame({..._hostMetadata, ...data});
+      final merged = {..._hostMetadata, ...data};
+      var next = decodeHostAnalyzerFrame(merged);
+      final channels = captureChannelCount(merged['channels']);
+      final pair = merged['sourcePair'] ?? 0;
+      if (pair is! int || pair < 0 || pair >= channels ~/ 2) {
+        throw const FormatException('Analyzer source pair');
+      }
+      // Frames from the previous selection may still be in flight.
+      if (pair != (sourcePair < channels ~/ 2 ? sourcePair : 0)) return;
+      final meters = decodeCapturePairMeters(
+        merged['pairMeters'],
+        channels,
+        next.sampleRate,
+        next.seconds,
+      );
       final pending = _pendingHostEvent;
       if (data['v'] == 2 &&
           pending != null &&
           pending['device'] == _hostMetadata['device'] &&
+          pending['channels'] == channels &&
+          pending['sourcePair'] == pair &&
           mapEquals(
             pending['calibrationIdentity'] as Map?,
             _hostMetadata['calibrationIdentity'] as Map?,
@@ -212,10 +316,23 @@ class AnalyzerController extends ChangeNotifier {
           pending['hostFrame'] as AnalyzerFrame,
           next,
         );
+        if (pending['decodedPairMeters']
+            case final Map<int, AnalyzerFrame> oldMeters) {
+          for (final entry in meters.entries.toList()) {
+            meters[entry.key] = coalesceAnalyzerFrames(
+              oldMeters[entry.key],
+              entry.value,
+            );
+          }
+        }
       }
       // Reuse route/identity handling, then the same _accept path as native.
       final event = <String, dynamic>{
         'hostFrame': next,
+        'channels': channels,
+        'captureLayoutKnown': merged['channels'] != null,
+        'sourcePair': pair,
+        'decodedPairMeters': meters,
         'routeVerified': true,
         'device': data['v'] == 2 ? _hostMetadata['device'] : data['device'],
         'calibrationIdentity': data['v'] == 2
@@ -258,8 +375,26 @@ class AnalyzerController extends ChangeNotifier {
     _displayTime = null;
   }
 
+  bool _resumeAfterResize = false;
+
   void _animateHost() {
     if (_displayCallback != null) return;
+    // Während das Desktop-Fenster gezogen wird, keine eigenen Bilder: danach
+    // sofort weiter (die Daten laufen in der Zwischenzeit normal ein).
+    if (WindowResize.instance.value) {
+      if (!_resumeAfterResize) {
+        _resumeAfterResize = true;
+        void resume() {
+          if (WindowResize.instance.value) return;
+          WindowResize.instance.removeListener(resume);
+          _resumeAfterResize = false;
+          if (!_disposed) _animateHost();
+        }
+
+        WindowResize.instance.addListener(resume);
+      }
+      return;
+    }
     _displayCallback = SchedulerBinding.instance.scheduleFrameCallback((time) {
       _displayCallback = null;
       if (_disposed || !_running || rawFrame == null || inputRejected) return;
@@ -283,7 +418,10 @@ class AnalyzerController extends ChangeNotifier {
       _localDesktop && AppSettings.instance.linuxAnalyzerFps < 60;
 
   Map<String, dynamic> get _hostRequest => {
+    'sourcePair': sourcePair,
     'bandResolution': bandResolution.bandsPerOctave,
+    'dcBand': true, // Separate DC band capability; older hosts ignore it.
+    'minHz': 16, // Band/axis capability; older hosts ignore unknown fields.
     if ((_host?.analyzerVersion ?? 0) >= 2) ...{
       'analyzerVersion': 2,
       'bars': bars,
@@ -325,11 +463,14 @@ class AnalyzerController extends ChangeNotifier {
           _running &&
           _host?.connected == true &&
           _host?.reconnecting == false &&
+          _host?.deviceConnected == true &&
+          _host?.deviceChanging != true &&
           (_host?.analyzerVersion ?? 0) >= 2) {
         _host!.send('analyzer_start', _hostRequest);
       }
     }
     _applyPeakHoldDuration();
+    clips.setSeconds(settings.analyzerClipHoldSeconds);
     final next = AppSettings.instance.analyzerBandResolution;
     final offset = _linuxSource
         ? 0.0
@@ -411,8 +552,55 @@ class AnalyzerController extends ChangeNotifier {
   double _silence = 0;
   int? _rate;
   AnalyzerDsp? _pcmDsp;
+  int captureChannels = 2;
+  bool hasCaptureLayout = false;
+  int sourcePair = 0;
+  final _captureMeters = CapturePairMeters();
+  final _pairFrames = <int, AnalyzerFrame>{};
+
+  /// Legacy hosts expose only USB 1/2. Calibrate every meter exactly once.
+  AnalyzerFrame? pairFrame(int pair) => pair == sourcePair && frame != null
+      ? frame
+      : _pairFrames[pair]?.calibrated(calibrationOffset);
+
+  /// Use actual capture arrivals for overloads, never interpolated meter data.
+  AnalyzerFrame? clipFrame(int pair) => pair == sourcePair && rawFrame != null
+      ? rawFrame!.calibrated(calibrationOffset)
+      : pairFrame(pair);
+
+  Object? clipRevision(int pair) {
+    final source = pair == sourcePair ? rawFrame ?? frame : _pairFrames[pair];
+    return source == null ? null : (source, calibrationOffset);
+  }
+
+  void setSourcePair(int pair) {
+    if (pair < 0 || pair >= captureChannels ~/ 2 || pair == sourcePair) return;
+    sourcePair = pair;
+    _pcmDsp = null;
+    _rate = null;
+    frame = rawFrame = null;
+    _cancelHostDisplay();
+    spectrum.reset();
+    bassSpectrum.reset();
+    bands.reset();
+    _calibrationGeneration++;
+    _requestChanged();
+    _notify();
+  }
+
   AnalyzerStatus status = AnalyzerStatus.idle;
   AnalyzerFrame? frame;
+
+  /// Presentation freshness only; no extra recording or routing owner.
+  int _levelRevision = 0;
+  int get levelRevision => _levelRevision;
+  bool get hasFreshLevels =>
+      !_disposed &&
+      _running &&
+      _frameAge.isRunning &&
+      _frameAge.elapsedMilliseconds < 1000 &&
+      (status == AnalyzerStatus.running || status == AnalyzerStatus.silent);
+
   AnalyzerFrame? rawFrame;
   AnalyzerCalibrationIdentity? calibrationIdentity;
   double calibrationOffset = 0;
@@ -427,6 +615,7 @@ class AnalyzerController extends ChangeNotifier {
   AnalyzerCalibrationMeasurement? _measurement;
   bool get _linuxSource => viaHost ? hostPlatform == 'linux' : _isLinux;
   bool get canCalibrate =>
+      sourcePair == 0 &&
       !_linuxSource &&
       !_disposed &&
       _desired &&
@@ -579,6 +768,8 @@ class AnalyzerController extends ChangeNotifier {
     if (_running &&
         _host?.connected == true &&
         _host?.reconnecting == false &&
+        _host?.deviceConnected == true &&
+        _host?.deviceChanging != true &&
         (_host?.analyzerVersion ?? 0) >= 2) {
       _host!.send('analyzer_start', _hostRequest);
     }
@@ -671,7 +862,11 @@ class AnalyzerController extends ChangeNotifier {
       await _stop();
       return;
     }
-    if (_host?.reconnecting == true || _running) return;
+    if (!identical(_host, _requestedHost) ||
+        _host?.reconnecting == true ||
+        _running) {
+      return;
+    }
     inputRejected = false;
     inputErrorCode = null;
     inputErrorDetail = null;
@@ -680,8 +875,13 @@ class AnalyzerController extends ChangeNotifier {
     _notify();
     try {
       final host = _host;
-      if (host != null && (!host.connected || !host.analyzerAvailable)) {
-        inputErrorCode = host.connected
+      if (host != null &&
+          (!host.connected ||
+              !host.analyzerAvailable ||
+              !host.deviceConnected ||
+              host.deviceChanging)) {
+        inputErrorCode =
+            host.connected && host.deviceConnected && !host.deviceChanging
             ? 'analyzer_unsupported'
             : 'analyzer_disconnected';
         status = AnalyzerStatus.usbUnavailable;
@@ -690,7 +890,7 @@ class AnalyzerController extends ChangeNotifier {
       }
       final allowed =
           host != null || (await _invoke<bool>('permission') ?? false);
-      if (!_desired || _disposed) return;
+      if (!_desired || _disposed || !identical(host, _requestedHost)) return;
       if (!allowed) {
         status = AnalyzerStatus.permissionRequired;
         _notify();
@@ -806,12 +1006,19 @@ class AnalyzerController extends ChangeNotifier {
       status = switch (code) {
         'permissionDenied' ||
         'analyzer_permission' => AnalyzerStatus.permissionRequired,
+        'analyzer_capture_ambiguous' ||
         'usbUnavailable' ||
         'routeMismatch' ||
         'analyzer_no_input' => AnalyzerStatus.usbUnavailable,
         _ => AnalyzerStatus.captureFailed,
       };
       frame = null;
+      captureChannels = 2;
+      hasCaptureLayout = false;
+      _deviceController?.updateAnalyzerCaptureChannels(null);
+      sourcePair = 0;
+      _pairFrames.clear();
+      _captureMeters.reset();
       _clearCalibrationRoute();
       spectrum.reset();
       bassSpectrum.reset();
@@ -844,18 +1051,44 @@ class AnalyzerController extends ChangeNotifier {
       bassSpectrum.reset();
       bands.reset();
     }
-    // iOS and macOS send continuous stereo PCM to the same DSP. Android
+    final channels = captureChannelCount(data['channels']);
+    hasCaptureLayout =
+        data['captureLayoutKnown'] != false && data['channels'] != null;
+    _deviceController?.updateAnalyzerCaptureChannels(
+      hasCaptureLayout ? channels : null,
+    );
+    if (channels != captureChannels) {
+      captureChannels = channels;
+      if (sourcePair >= channels ~/ 2) sourcePair = 0;
+      _pcmDsp = null;
+      _rate = null;
+      _pairFrames.clear();
+      _captureMeters.reset();
+    }
+    if (data['decodedPairMeters'] case final Map<int, AnalyzerFrame> meters) {
+      _pairFrames
+        ..clear()
+        ..addAll(meters);
+    }
+    // iOS and macOS send continuous PCM to the same DSP. Android
     // keeps its native analysis event path.
     if (data['hostFrame'] case final AnalyzerFrame f) {
       _accept(f);
     } else if (data['pcm'] case final List pcm) {
       final rate = data['sampleRate'] as int;
-      if (_rate != rate) {
+      if (_rate != rate || _pcmDsp == null) {
         _pcmDsp = AnalyzerDsp()..bandResolution = bandResolution;
       }
       _rate = rate;
+      final samples = pcm.cast<num>().map((v) => v.toDouble()).toList();
+      if (channels > 2) {
+        _captureMeters.add(samples, rate, channels);
+        _pairFrames
+          ..clear()
+          ..addAll(_captureMeters.frames);
+      }
       for (final f in _pcmDsp!.add(
-        pcm.cast<num>().map((v) => v.toDouble()).toList(),
+        captureStereoPair(samples, channels, sourcePair),
         rate,
       )) {
         _accept(f);
@@ -892,7 +1125,28 @@ class AnalyzerController extends ChangeNotifier {
     } else {
       _updateAnalysis(next);
     }
-    _notify();
+    _notifyUnlessResizing();
+  }
+
+  bool _notifyAfterResize = false;
+
+  /// Während das Desktop-Fenster gezogen wird, kein Neuzeichnen pro
+  /// Datenpaket; danach einmal mit dem neuesten Stand.
+  void _notifyUnlessResizing() {
+    if (!WindowResize.instance.value) {
+      _notify();
+      return;
+    }
+    if (_notifyAfterResize) return;
+    _notifyAfterResize = true;
+    void resume() {
+      if (WindowResize.instance.value) return;
+      WindowResize.instance.removeListener(resume);
+      _notifyAfterResize = false;
+      _notify();
+    }
+
+    WindowResize.instance.addListener(resume);
   }
 
   void _updateAnalysis(
@@ -905,6 +1159,7 @@ class AnalyzerController extends ChangeNotifier {
     List<double> calibrated(List<double> db) =>
         db.map((v) => v + calibrationOffset).toList();
     final target = raw.calibrated(calibrationOffset);
+    _levelRevision++;
     final dt = seconds ?? raw.seconds;
     final previous = frame;
     if (smoothMeters && previous != null) {
@@ -975,6 +1230,8 @@ class AnalyzerController extends ChangeNotifier {
     _subscription = null;
     _pcmDsp = null;
     _rate = null;
+    _pairFrames.clear();
+    _captureMeters.reset();
     _silence = 0;
     frame = null;
     _clearCalibrationRoute();
@@ -1005,6 +1262,7 @@ class AnalyzerController extends ChangeNotifier {
       await _stop();
       await _linux?.dispose();
     });
+    clips.dispose();
     presentation.dispose();
     super.dispose();
   }

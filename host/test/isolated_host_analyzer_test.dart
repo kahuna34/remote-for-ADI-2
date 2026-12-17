@@ -9,7 +9,8 @@ import 'package:adi2_remote/host/host_analyzer_protocol.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Capture implements HostAnalyzerCapture {
-  _Capture(this.observer, {this.fail = false});
+  _Capture(this.observer, {this.fail = false, this.channels = 2});
+  final int channels;
   final SendPort observer;
   final bool fail;
   final input = StreamController<dynamic>.broadcast(sync: true);
@@ -23,10 +24,13 @@ class _Capture implements HostAnalyzerCapture {
     timer = Timer.periodic(const Duration(milliseconds: 17), (_) {
       input.add({
         'sampleRate': 48000,
+        'channels': channels,
         'device': 'fake ADI-2',
         'pcm': List.generate(
-          1600,
-          (i) => .2 * math.sin(2 * math.pi * 1000 * (i ~/ 2) / 48000),
+          800 * channels,
+          (i) =>
+              (channels == 2 ? .2 : .1 * (i % channels + 1)) *
+              math.sin(2 * math.pi * 1000 * (i ~/ channels) / 48000),
         ),
       });
     });
@@ -39,10 +43,14 @@ class _Capture implements HostAnalyzerCapture {
   }
 }
 
-IsolatedHostAnalyzer _create(SendPort observer, {bool fail = false}) {
+IsolatedHostAnalyzer _create(
+  SendPort observer, {
+  bool fail = false,
+  int channels = 2,
+}) {
   // Only a SendPort and bool are captured; no UI/capture instance crosses isolates.
   return IsolatedHostAnalyzer(
-    captureFactory: () => _Capture(observer, fail: fail),
+    captureFactory: () => _Capture(observer, fail: fail, channels: channels),
   );
 }
 
@@ -50,6 +58,33 @@ HostAnalyzerCapture _brokenFactory() =>
     throw StateError('fake factory failure');
 
 void main() {
+  test('worker forwards selected source and all six channel meters', () async {
+    final events = ReceivePort();
+    final sub = events.listen((_) {});
+    final host = _create(events.sendPort, channels: 6);
+    final frame = Completer<Map<String, dynamic>>();
+    await host.start(
+      'ui',
+      AnalyzerBandResolution.third,
+      (type, data) {
+        if (type == 'analyzer_frame' && !frame.isCompleted) {
+          frame.complete(data);
+        }
+      },
+      version: 2,
+      sourcePair: 2,
+    );
+    final data = await frame.future.timeout(const Duration(seconds: 5));
+    expect(data['sourcePair'], 2);
+    expect(data['channels'], 6);
+    expect((data['pairMeters'] as Map).keys, ['0', '1', '2']);
+    final decoded = decodeHostAnalyzerFrame({...data, 'sampleRate': 48000});
+    expect(decoded.peak.first, closeTo(-6, .3));
+    await host.dispose();
+    await sub.cancel();
+    events.close();
+  });
+
   test(
     'Factory failure before handshake is reported once and can be retried',
     () async {

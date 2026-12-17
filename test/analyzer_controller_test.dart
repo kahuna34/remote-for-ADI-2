@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:adi2_remote/analyzer/analyzer_controller.dart';
+import 'package:adi2_remote/device/adi2_controller.dart';
 import 'package:adi2_remote/analyzer/analyzer_dsp.dart';
 import 'package:adi2_remote/app_settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -16,7 +17,7 @@ void main() {
   final calls = <String>[];
   var allowed = true;
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'analyzer_ballistics': 'medium'});
     await AppSettings.instance.load();
     calls.clear();
     allowed = true;
@@ -57,6 +58,96 @@ void main() {
     'clipped': [false, false],
     'seconds': 0.5,
   };
+  test(
+    'Round 56: ambiguous device event clears data and preserves the error code',
+    () async {
+      final c = AnalyzerController();
+      await c.setActive(true);
+      await event(frame());
+      expect(c.frame, isNotNull);
+      await event({'status': 'analyzer_capture_ambiguous'});
+      expect(c.status, AnalyzerStatus.usbUnavailable);
+      expect(c.inputErrorCode, 'analyzer_capture_ambiguous');
+      expect(c.frame, isNull);
+      expect(c.inputRejected, isTrue);
+      await c.setActive(false);
+      c.dispose();
+    },
+  );
+
+  test(
+    'multichannel PCM keeps all meters while spectrum source changes',
+    () async {
+      final device = Adi2Controller();
+      addTearDown(device.dispose);
+      final c = AnalyzerController()..bindDeviceController(device);
+      expect(device.usbMultichannel, isNull);
+      await c.setActive(true);
+      final data = {
+        'sampleRate': 48000,
+        'channels': 6,
+        'pcm': List<double>.generate(1600 * 6, (i) => (i % 6 + 1) / 10),
+      };
+      await event(data);
+      expect(c.captureChannels, 6);
+      expect(device.usbMultichannel, isTrue);
+      expect(c.hasCaptureLayout, isTrue);
+      expect(c.pairFrame(0)!.peak.first, closeTo(-20, .01));
+      expect(c.pairFrame(1)!.peak.first, closeTo(-10.4576, .01));
+      expect(c.pairFrame(2)!.peak.first, closeTo(-6.0206, .01));
+      c.setSourcePair(2);
+      await event(data);
+      expect(c.rawFrame!.peak.first, closeTo(-6.0206, .01));
+      expect(calls.where((s) => s == 'start'), hasLength(1));
+      await event({
+        ...data,
+        'channels': 2,
+        'pcm': List<double>.filled(1600, .1),
+      });
+      expect(c.sourcePair, 0);
+      expect(c.captureChannels, 2);
+      expect(device.usbMultichannel, isFalse);
+      expect(c.pairFrame(1), isNull);
+      await event(frame()); // No explicit layout from a legacy native event.
+      expect(device.usbMultichannel, isNull);
+      await event({
+        ...data,
+        'channels': 8,
+        'pcm': List<double>.filled(1600 * 8, .1),
+      });
+      expect(device.usbMultichannel, isTrue);
+      await event({'status': 'usbUnavailable'});
+      expect(device.usbMultichannel, isNull);
+      await c.setActive(false);
+      c.dispose();
+    },
+  );
+
+  test(
+    'fresh controllers apply medium ballistics to native bands and lines',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      await AppSettings.instance.load();
+      final c = AnalyzerController();
+      expect(c.ballistics, AnalyzerBallistics.medium);
+      expect(c.bands.ballistics, AnalyzerBallistics.medium);
+      expect(c.bassSpectrum.ballistics, AnalyzerBallistics.medium);
+      await c.setActive(true);
+      await event({
+        ...frame(),
+        'bandLevels': List.filled(33, 0.0),
+        'bandsPerOctave': 3,
+        'seconds': 0.5,
+      });
+      const expected = 0.0;
+      expect(c.rawFrame!.bandLevels, everyElement(0));
+      expect(c.bands.values, everyElement(closeTo(expected, 1e-8)));
+      expect(c.bands.held, everyElement(0));
+      await c.setActive(false);
+      c.dispose();
+    },
+  );
+
   test(
     'route failure clears meters and preserves actual microphone diagnostics',
     () async {
@@ -99,7 +190,7 @@ void main() {
       final c = AnalyzerController();
       await c.setActive(true);
       await event(frame());
-      expect(c.bands.values.length, 30);
+      expect(c.bands.values.length, 33);
       for (final resolution in AnalyzerBandResolution.values) {
         await c.setBandResolution(resolution);
         expect(c.bands.values.length, resolution.count);
@@ -119,6 +210,25 @@ void main() {
       fresh.dispose();
     },
   );
+  test(
+    'previous native grids gain a silent DC band without shifting 16 Hz',
+    () {
+      for (final r in AnalyzerBandResolution.values) {
+        final values = List.generate(r.count - 1, (i) => -10.0 - i);
+        final f = AnalyzerFrame.fromMap({
+          'sampleRate': 48000,
+          'seconds': 1 / 60,
+          'spectrum': [0.0, 0.0],
+          'peak': [-120, -120],
+          'rms': [-120, -120],
+          'clipped': [false, false],
+          'bandsPerOctave': r.bandsPerOctave,
+          'bandLevels': values,
+        });
+        expect(f.bandLevels, [analyzerFloor, ...values]);
+      }
+    },
+  );
   test('native band levels and integrated meters survive the event channel; resolution updates without restart', () async {
     final messages = <MethodCall>[];
     binding.defaultBinaryMessenger.setMockMethodCallHandler(method, (
@@ -135,7 +245,7 @@ void main() {
     await event({
       ...frame(),
       'spectrum': List.filled(1025, 0),
-      'bandLevels': List.filled(30, -12.0),
+      'bandLevels': List.filled(33, -12.0),
       'bandsPerOctave': 3,
       'meterPeak': [-2.0, -4.0],
       'meterRms': [-9.0, -11.0],
@@ -148,7 +258,7 @@ void main() {
     expect(messages.last.arguments, {'bandsPerOctave': 12});
     await event({
       ...frame(),
-      'bandLevels': List.filled(117, -6.0),
+      'bandLevels': List.filled(126, -6.0),
       'bandsPerOctave': 12,
     });
     expect(c.bands.values, everyElement(-6));
@@ -168,8 +278,8 @@ void main() {
     );
     await event({'pcm': pcm, 'sampleRate': 48000, 'device': 'ADI-2'});
     expect(c.frame!.seconds, 1 / 60);
-    expect(c.frame!.bandLevels.length, 117);
-    expect(c.bands.values[64], closeTo(0, .1));
+    expect(c.frame!.bandLevels.length, 126);
+    expect(c.bands.values[73], closeTo(0, .1));
     expect(c.frame!.displayPeak[1], closeTo(-6.0206, .03));
     expect(c.frame!.displayRms[0], lessThan(c.frame!.rms[0]));
     await event({'pcm': List.filled(3200, 0.0), 'sampleRate': 96000});
@@ -211,7 +321,7 @@ void main() {
           expect(c.rawFrame!.bandResolution, resolution);
           expect(c.rawFrame!.peak[0], closeTo(-6.0206, .03));
           expect(
-            c.rawFrame!.bandLevels[16 * resolution.bandsPerOctave ~/ 3],
+            c.rawFrame!.bandLevels[1 + 18 * resolution.bandsPerOctave ~/ 3],
             closeTo(-6.0206, .1),
           );
           expect(c.canCalibrate, isTrue);

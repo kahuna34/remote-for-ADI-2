@@ -35,14 +35,25 @@ class WindowPreferenceService {
 
   Future<Object?> handle(AuxiliaryWindow kind, Map<String, dynamic> request) {
     final result = _pending.then((_) async {
-      final windowPrefix = 'flutter.$prefix${kind.name}_preferences.';
-      final bounds = 'flutter.$prefix${kind.name}_window_bounds';
-      String ownedKey(String key) =>
-          key == bounds ||
-              (kind == AuxiliaryWindow.analyzer &&
-                  _sharedAnalyzerKeys.contains(key))
-          ? key
-          : '$windowPrefix${key.substring('flutter.'.length)}';
+      final id = request['targetDevice'] as String?;
+      if (id != null && !RegExp(r'^[a-f0-9]{64}$').hasMatch(id)) {
+        throw const FormatException('Invalid preference device');
+      }
+      final namespace = id == null ? kind.name : '${kind.name}_$id';
+      final windowPrefix = 'flutter.$prefix${namespace}_preferences.';
+      final bounds = 'flutter.$prefix${namespace}_window_bounds';
+      final devicePrefix = 'flutter.${prefix}device_${id}_preferences.';
+      String ownedKey(String key) {
+        if (key == bounds) return key;
+        if (kind == AuxiliaryWindow.analyzer &&
+            _sharedAnalyzerKeys.contains(key)) {
+          return id == null
+              ? key
+              : '$devicePrefix${key.substring('flutter.'.length)}';
+        }
+        return '$windowPrefix${key.substring('flutter.'.length)}';
+      }
+
       switch (request['method']) {
         case 'getAll':
           final all = await store.getAll();
@@ -52,6 +63,12 @@ class WindowPreferenceService {
                   entry.key == bounds)
                 entry.key: entry.value,
           };
+          if (id != null && kind == AuxiliaryWindow.analyzer) {
+            for (final key in _sharedAnalyzerKeys) {
+              final stored = all[ownedKey(key)];
+              if (stored != null) visible[key] = stored;
+            }
+          }
           for (final entry in all.entries) {
             if (entry.key.startsWith(windowPrefix)) {
               visible['flutter.${entry.key.substring(windowPrefix.length)}'] =
@@ -98,12 +115,14 @@ class WindowPreferenceService {
 class WindowPreferences extends SharedPreferencesStorePlatform {
   WindowPreferences({
     required this.kind,
+    String? deviceId,
     required String runtimeDirectory,
     WindowRequest? request,
   }) : _request =
            request ??
            ((data) => DesktopInstance.request(runtimeDirectory, {
              'window': kind.name,
+             'targetDevice': ?deviceId,
              ...data,
            }));
   final AuxiliaryWindow kind;

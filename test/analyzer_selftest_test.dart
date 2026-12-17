@@ -209,7 +209,7 @@ void main() {
         const rate = 48000;
         var maximumError = 0.0;
         final separationDeviations = <int>[];
-        for (var index = 0; index < resolution.count; index++) {
+        for (var index = 1; index < resolution.count; index++) {
           final bank = AnalyzerFilterBank(rate, resolution);
           final settling = selfTestSettling(resolution, index);
           final samples =
@@ -252,7 +252,7 @@ void main() {
           expect(measured.responseMs, isNotNull);
           expect(measured.responseMs!, lessThan(settling * 1000));
         }
-        // All bands must meet the unchanged 9 dB criterion, including 15.8 kHz.
+        // Bandpass neighbours retain 9 dB; the DC lowpass uses its expected response.
         expect(separationDeviations, <int>[]);
         // Captured in the test log for the development calibration report.
         // ignore: avoid_print
@@ -304,7 +304,7 @@ void main() {
     },
   );
 
-  test('206 bands discard raw data and keep JSON below 1 MB', () async {
+  test('220 bands discard raw data and keep JSON below 1 MB', () async {
     final raw = List.filled(32768, -120.0);
     audio.onTone = (r, i) async {
       session.metadata['samples'] = raw;
@@ -324,7 +324,7 @@ void main() {
       };
     };
     await session.run(6);
-    expect(session.results.length, 206);
+    expect(session.results.length, 220);
     final json = const JsonEncoder.withIndent('  ').convert(session.report);
     expect(utf8.encode(json).length, lessThan(SelfTestAudio.writeLimit));
     for (final rawKey in [
@@ -340,7 +340,7 @@ void main() {
     expect(session.report, contains('diagnosticText'));
     // ignore: avoid_print
     print(
-      'SELFTEST_COMPACT_JSON: ${utf8.encode(json).length} bytes / 206 bands',
+      'SELFTEST_COMPACT_JSON: ${utf8.encode(json).length} bytes / 220 bands',
     );
   });
 
@@ -420,19 +420,20 @@ void main() {
       expect(events.indexOf('quietEnd'), lessThan(events.indexOf('tone')));
       if (audio.tones == 1) {
         expect(resolution, AnalyzerBandResolution.third);
-        expect(index, 16); // The probe also follows the initial quiet check.
+        expect(index, 19); // The probe also follows the initial quiet check.
       }
       return TestSelfTestAudio.measurement(resolution, index);
     };
     quietFinished.complete();
     await run;
     expect(session.error, isNull);
-    expect(audio.tones, 207);
+    // 220 AC bands (32 + 63 + 125) plus the initial 1 kHz probe; no DC tone.
+    expect(audio.tones, 221);
   });
 
   test('full sweep, confirmed mute before playback, exact snapshot restoration and JSON/CSV', () async {
     await session.run(6);
-    expect(session.results.length, 206);
+    expect(session.results.length, 220);
     expect(session.results.every((r) => r.ok), isTrue);
     expect(device.writes.first, {
       for (final a in device.outputs) a << 8 | OutIdx.mute: 1,
@@ -444,7 +445,8 @@ void main() {
     expect(session.report['grade'], 'OK');
     expect(audio.saved.values.single['restored'], isTrue);
     expect(session.path, startsWith('files/analyzer_selftest_'));
-    expect(session.csv.split('\n').length, 208);
+    // Header, 220 AC measurements and the final newline.
+    expect(session.csv.split('\n').length, 222);
     expect(audio.journal, isNull);
     expect(session.results.first.responseMs, closeTo(33.333333, .001));
   });

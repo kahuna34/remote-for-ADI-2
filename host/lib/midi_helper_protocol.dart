@@ -1,4 +1,7 @@
 import 'dart:convert';
+
+import 'package:adi2_remote/device/adi2_name.dart';
+
 import 'dart:typed_data';
 
 /// One complete MIDI message per line; control lines never contain hex alone.
@@ -42,10 +45,11 @@ Uint8List unpackShortMidi(int packed) {
 }
 
 class MidiHelperPort {
-  const MidiHelperPort(this.id, this.name);
+  const MidiHelperPort(this.id, this.name, {this.usbName});
   final int id;
   final String name;
-  Map<String, Object> toJson() => {'id': id, 'name': name};
+  final String? usbName;
+  Map<String, Object> toJson() => {'id': id, 'name': name, 'usbName': ?usbName};
 }
 
 class MidiHelperPorts {
@@ -56,7 +60,11 @@ class MidiHelperPorts {
     final json = jsonDecode(text) as Map<String, dynamic>;
     List<MidiHelperPort> ports(String key) => [
       for (final row in json[key] as List)
-        MidiHelperPort(row['id'] as int, row['name'] as String),
+        MidiHelperPort(
+          row['id'] as int,
+          row['name'] as String,
+          usbName: row['usbName'] as String?,
+        ),
     ];
     return MidiHelperPorts(ports('inputs'), ports('outputs'));
   }
@@ -66,15 +74,35 @@ class MidiHelperPorts {
     'outputs': outputs.map((p) => p.toJson()).toList(),
   });
 
+  /// Pair duplicate WinMM names by occurrence, retaining both native IDs.
+  /// A name alone would always reopen the first device of the same model.
+  List<({MidiHelperPort input, MidiHelperPort output})> get selectablePorts {
+    final result = <({MidiHelperPort input, MidiHelperPort output})>[];
+    final used = <int>{};
+    for (final input in inputs.where((p) => isAdi2Name(p.name))) {
+      final available = outputs.where(
+        (p) => p.name == input.name && !used.contains(p.id),
+      );
+      final output =
+          (input.usbName == null
+              ? null
+              : available
+                    .where((p) => p.usbName == input.usbName)
+                    .firstOrNull) ??
+          available
+              .where((p) => input.usbName == null || p.usbName == null)
+              .firstOrNull;
+      if (output == null) continue;
+      used.add(output.id);
+      result.add((input: input, output: output));
+    }
+    return result;
+  }
+
   // Same Windows name rule as Adi2Controller.autoConnectCandidates. Both
   // directions are required; never pick an unrelated generic MIDI port.
   List<String> get candidates => inputs
-      .where((p) {
-        final name = p.name.toLowerCase();
-        return name.contains('adi-2') ||
-            name.contains('adi2') ||
-            name.contains('adi 2');
-      })
+      .where((p) => isAdi2Name(p.name))
       .where((p) => outputs.any((out) => out.name == p.name))
       .map((p) => p.name)
       .toSet()

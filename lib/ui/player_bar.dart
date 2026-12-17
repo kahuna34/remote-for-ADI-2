@@ -1,3 +1,4 @@
+import 'desktop/desktop_popup.dart';
 import '../desktop/host_interface.dart';
 
 import 'dart:math' as math;
@@ -283,9 +284,13 @@ class PlayerBar extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 2),
         child: Material(
           color: Palette.text,
-          shape: const CircleBorder(),
+          shape: usesDesktopPopups
+              ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(6))
+              : const CircleBorder(),
           child: InkWell(
-            customBorder: const CircleBorder(),
+            customBorder: usesDesktopPopups
+                ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(6))
+                : const CircleBorder(),
             onTap: () => source.command(playing ? 'pause' : 'play'),
             child: SizedBox(
               width: large ? 52 : 46,

@@ -1,3 +1,4 @@
+import 'desktop/desktop_popup.dart';
 import '../desktop/host_interface.dart';
 import '../desktop/desktop_windows.dart';
 import 'loopback_feedback.dart';
@@ -18,12 +19,16 @@ import '../device/loopback.dart';
 import '../protocol/adi2_params.dart';
 import '../l10n/l10n.dart';
 import 'analyzer_controls.dart';
+import 'outputs_page.dart' show outputsFor;
+import 'desktop/desktop_widgets.dart';
 import 'eq_display_mode.dart';
 import 'responsive_layout.dart';
 import 'player_bar.dart';
 import 'analyzer_player_overlay.dart';
 import '../media/now_playing.dart';
 import 'theme.dart';
+
+part 'desktop/desktop_analyzer.dart';
 
 /// One capture owner survives compact/fullscreen transitions, but stops when
 /// hidden by another page, a tab change, backgrounding, or removal.
@@ -45,24 +50,29 @@ class AnalyzerPeakHoldChip extends StatelessWidget {
   final bool compact;
   final Size? size;
 
+  void _reset(BuildContext context) {
+    controller.resetPeaks();
+    HapticFeedback.selectionClick();
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(tr('Peak-Marken zurückgesetzt')),
+          duration: const Duration(seconds: 1),
+        ),
+      );
+  }
+
   @override
   Widget build(BuildContext context) => GestureDetector(
     key: const ValueKey('analyzer-peak-hold'),
-    onLongPress: () {
-      controller.resetPeaks();
-      HapticFeedback.selectionClick();
-      ScaffoldMessenger.maybeOf(context)
-        ?..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(tr('Peak-Marken zurückgesetzt')),
-            duration: const Duration(seconds: 1),
-          ),
-        );
-    },
+    onLongPress: () => _reset(context),
+    onSecondaryTap: hostHasInterface ? () => _reset(context) : null,
     child: compact
         ? Tooltip(
-            message: tr('Peak hold – lang drücken: zurücksetzen'),
+            message: hostHasInterface
+                ? tr('Peak hold – Rechtsklick: zurücksetzen')
+                : tr('Peak hold – lang drücken: zurücksetzen'),
             triggerMode: TooltipTriggerMode.manual,
             child: IconButton(
               constraints: const BoxConstraints.tightFor(width: 40, height: 40),
@@ -99,7 +109,7 @@ class AnalyzerWindowPlaceholder extends StatelessWidget {
       child: Text(
         tr('Analyzer im eigenen Fenster'),
         key: const ValueKey('analyzer-window-placeholder'),
-        style: ts(14, color: Palette.muted),
+        style: (usesDesktopPopups ? dts : ts)(14, color: Palette.muted),
       ),
     ),
   );
@@ -113,9 +123,21 @@ class AnalyzerPanel extends StatefulWidget {
     this.np,
     this.expanded = false,
     this.allowFullscreen = true,
+    this.compactDisplay = false,
+    this.subtleControls = false,
+    this.showLevelValues = true,
+    this.desktopOverview = false,
+    this.desktopPeaks = false,
+    this.padding,
   });
   final bool expanded;
   final bool allowFullscreen;
+  final bool compactDisplay;
+  final bool subtleControls;
+  final bool showLevelValues;
+  final bool desktopOverview;
+  final bool desktopPeaks;
+  final EdgeInsetsGeometry? padding;
   final Adi2Controller? deviceController;
   final NowPlaying? np;
   final AnalyzerController? controller;
@@ -167,7 +189,7 @@ class _AnalyzerPanelState extends State<AnalyzerPanel>
     _calibrationPromptOpen = true;
     _controlsOpen = true;
     try {
-      final answer = await showDialog<bool>(
+      final answer = await showDesktopDialog<bool>(
         context: context,
         barrierDismissible: false,
         builder: (context) => ListenableBuilder(
@@ -217,7 +239,7 @@ class _AnalyzerPanelState extends State<AnalyzerPanel>
           widget.deviceController?.state != ConnState.connected) {
         return;
       }
-      await showDialog<void>(
+      await showDesktopDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
           scrollable: true,
@@ -256,6 +278,7 @@ class _AnalyzerPanelState extends State<AnalyzerPanel>
 
   void _syncSource() {
     final device = widget.deviceController;
+    _controller.bindDeviceController(device);
     unawaited(
       _controller.setHostSource(
         device != null && (device.viaHost || device.embeddedHost)
@@ -375,7 +398,10 @@ class _AnalyzerPanelState extends State<AnalyzerPanel>
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  Future<void> _showControls({bool loopbackOnly = false}) async {
+  Future<void> _showControls({
+    bool loopbackOnly = false,
+    Rect? desktopAnchor,
+  }) async {
     _controlsOpen = true;
     try {
       await showAnalyzerSettings(
@@ -384,6 +410,7 @@ class _AnalyzerPanelState extends State<AnalyzerPanel>
         widget.deviceController,
         loopbackOnly: loopbackOnly,
         routing: _routing,
+        desktopAnchor: desktopAnchor,
       );
     } finally {
       _controlsOpen = false;
@@ -399,6 +426,8 @@ class _AnalyzerPanelState extends State<AnalyzerPanel>
       builder: (_) => _AnalyzerFullscreen(
         controller: _controller,
         automatic: automatic,
+        desktopPeaks: widget.desktopOverview || widget.desktopPeaks,
+        desktop: usesDesktopPopups,
         routing: _routing,
         deviceController: widget.deviceController,
         np: widget.np,
@@ -457,73 +486,61 @@ class _AnalyzerPanelState extends State<AnalyzerPanel>
   }
 
   @override
-  Widget build(BuildContext context) => Padding(
+  Widget build(BuildContext context) => widget.desktopOverview
+      ? _buildDesktopAnalyzer(context)
+      : _buildStandardPanel(context);
+
+  Widget _buildStandardPanel(BuildContext context) => Padding(
     // Gleicher Seitenabstand wie Player und Status (20), damit die Kästen
     // im Kopfbereich deckungsgleich sind.
-    padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+    padding: widget.padding ?? const EdgeInsets.fromLTRB(20, 0, 20, 8),
     child: SizedBox(
       height: widget.expanded ? null : headerSlotHeight(context) - 8,
       child: Panel(
         child: InkWell(
           onTap: () {
-            if (!AppSettings.instance.analyzerPlayerOnTap) _open();
+            if (widget.allowFullscreen &&
+                !AppSettings.instance.analyzerPlayerOnTap) {
+              _open();
+            }
           },
           child: Stack(
             fit: StackFit.expand,
             children: [
               Padding(
                 padding: EdgeInsets.zero,
-                child: AnalyzerDisplay(
-                  controller: _controller,
-                  compact: !widget.expanded,
-                  actions: !widget.expanded
-                      // Kompakt auf allen Geräten dieselben Knöpfe.
-                      ? Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _SmallIconButton(
-                              tooltip: tr('Analyzer-Einstellungen'),
-                              icon: Icons.settings_outlined,
-                              onPressed: _showControls,
-                            ),
-                            if (widget.allowFullscreen)
-                              _SmallIconButton(
-                                tooltip: tr('Vollbild'),
-                                icon: Icons.fullscreen,
-                                onPressed: _open,
-                              ),
-                          ],
-                        )
-                      : Align(
-                          alignment: Alignment.centerRight,
-                          child: Row(
+                child: _AnalyzerControlStyle(
+                  subtle: widget.subtleControls,
+                  child: AnalyzerDisplay(
+                    controller: _controller,
+                    desktopPeaks: widget.desktopPeaks,
+                    compact: !widget.expanded || widget.compactDisplay,
+                    showLevelValues: widget.showLevelValues,
+                    actions: !widget.expanded || widget.compactDisplay
+                        // Kompakt auf allen Geräten dieselben Knöpfe.
+                        ? Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              IconButton(
+                              _SmallIconButton(
                                 tooltip: tr('Analyzer-Einstellungen'),
-                                constraints: BoxConstraints.tightFor(
-                                  width: widget.expanded ? 40 : 28,
-                                  height: widget.expanded ? 40 : 28,
-                                ),
-                                style: IconButton.styleFrom(
-                                  fixedSize: Size.square(
-                                    widget.expanded ? 40 : 28,
-                                  ),
-                                  minimumSize: Size.square(
-                                    widget.expanded ? 40 : 28,
-                                  ),
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                ),
-                                padding: EdgeInsets.zero,
-                                iconSize: 18,
-                                visualDensity: VisualDensity.standard,
-                                icon: const Icon(Icons.settings_outlined),
+                                icon: Icons.settings_outlined,
                                 onPressed: _showControls,
                               ),
                               if (widget.allowFullscreen)
-                                IconButton(
+                                _SmallIconButton(
                                   tooltip: tr('Vollbild'),
+                                  icon: Icons.fullscreen,
+                                  onPressed: _open,
+                                ),
+                            ],
+                          )
+                        : Align(
+                            alignment: Alignment.centerRight,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: tr('Analyzer-Einstellungen'),
                                   constraints: BoxConstraints.tightFor(
                                     width: widget.expanded ? 40 : 28,
                                     height: widget.expanded ? 40 : 28,
@@ -541,14 +558,38 @@ class _AnalyzerPanelState extends State<AnalyzerPanel>
                                   padding: EdgeInsets.zero,
                                   iconSize: 18,
                                   visualDensity: VisualDensity.standard,
-                                  icon: const Icon(Icons.fullscreen),
-                                  onPressed: _open,
+                                  icon: const Icon(Icons.settings_outlined),
+                                  onPressed: _showControls,
                                 ),
-                            ],
+                                if (widget.allowFullscreen)
+                                  IconButton(
+                                    tooltip: tr('Vollbild'),
+                                    constraints: BoxConstraints.tightFor(
+                                      width: widget.expanded ? 40 : 28,
+                                      height: widget.expanded ? 40 : 28,
+                                    ),
+                                    style: IconButton.styleFrom(
+                                      fixedSize: Size.square(
+                                        widget.expanded ? 40 : 28,
+                                      ),
+                                      minimumSize: Size.square(
+                                        widget.expanded ? 40 : 28,
+                                      ),
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    iconSize: 18,
+                                    visualDensity: VisualDensity.standard,
+                                    icon: const Icon(Icons.fullscreen),
+                                    onPressed: _open,
+                                  ),
+                              ],
+                            ),
                           ),
-                        ),
-                  deviceController: widget.deviceController,
-                  np: widget.np,
+                    deviceController: widget.deviceController,
+                    np: widget.np,
+                  ),
                 ),
               ),
             ],
@@ -563,6 +604,8 @@ class _AnalyzerFullscreen extends StatefulWidget {
   const _AnalyzerFullscreen({
     required this.controller,
     required this.automatic,
+    required this.desktopPeaks,
+    required this.desktop,
     required this.routing,
     required this.onVisibilityChanged,
     required this.onDisposed,
@@ -571,6 +614,8 @@ class _AnalyzerFullscreen extends StatefulWidget {
   });
   final AnalyzerController controller;
   final bool automatic;
+  final bool desktopPeaks;
+  final bool desktop;
   final AnalyzerRouting routing;
   final ValueChanged<bool> onVisibilityChanged;
   final VoidCallback onDisposed;
@@ -591,7 +636,7 @@ class _AnalyzerFullscreenState extends State<_AnalyzerFullscreen>
     unawaited(widget.controller.setActiveFor(this, active));
   }
 
-  Future<void> _showControls() async {
+  Future<void> _showControls({Rect? desktopAnchor}) async {
     _controlsOpen = true;
     _updateActivity();
     try {
@@ -600,6 +645,7 @@ class _AnalyzerFullscreenState extends State<_AnalyzerFullscreen>
         widget.controller,
         widget.deviceController,
         routing: widget.routing,
+        desktopAnchor: desktopAnchor,
       );
     } finally {
       _controlsOpen = false;
@@ -659,7 +705,17 @@ class _AnalyzerFullscreenState extends State<_AnalyzerFullscreen>
     body: SafeArea(
       child: AnimatedBuilder(
         animation: widget.controller.presentation,
-        builder: (context, _) => _spectrumOnly
+        builder: (context, _) => widget.desktop
+            ? _DesktopAnalyzerView(
+                controller: widget.controller,
+                deviceController: widget.deviceController,
+                np: widget.np,
+                routing: widget.routing,
+                fullscreen: true,
+                onFullscreen: () => Navigator.pop(context),
+                onSettings: (anchor) => _showControls(desktopAnchor: anchor),
+              )
+            : _spectrumOnly
             ? GestureDetector(
                 key: const ValueKey('analyzer-spectrum-only'),
                 behavior: HitTestBehavior.opaque,
@@ -669,6 +725,7 @@ class _AnalyzerFullscreenState extends State<_AnalyzerFullscreen>
                   children: [
                     AnalyzerDisplay(
                       controller: widget.controller,
+                      desktopPeaks: widget.desktopPeaks,
                       deviceController: widget.deviceController,
                       np: widget.np,
                       spectrumOnly: true,
@@ -797,6 +854,7 @@ class _AnalyzerFullscreenState extends State<_AnalyzerFullscreen>
                   Expanded(
                     child: AnalyzerDisplay(
                       controller: widget.controller,
+                      desktopPeaks: widget.desktopPeaks,
                       deviceController: widget.deviceController,
                       np: widget.np,
                       routing: widget.routing,
@@ -816,21 +874,28 @@ class AnalyzerDisplay extends StatelessWidget {
     super.key,
     required this.controller,
     this.compact = false,
+    this.desktopPeaks = false,
     this.spectrumOnly = false,
     this.routing,
     this.deviceController,
     this.np,
     this.actions,
     this.showToolSelector = true,
+    this.showLevelValues = true,
   });
   final AnalyzerController controller;
   final bool compact, spectrumOnly;
+  final bool desktopPeaks;
   final AnalyzerRouting? routing;
   final Adi2Controller? deviceController;
   final NowPlaying? np;
   final Widget? actions;
   final bool showToolSelector;
+  final bool showLevelValues;
   static String analyzerSourceStatusText(AnalyzerController controller) {
+    if (controller.inputErrorCode == 'analyzer_capture_ambiguous') {
+      return tr('Aufnahmegerät nicht eindeutig');
+    }
     if (!controller.viaHost) {
       final detail = controller.inputErrorDetail;
       final base = statusText(controller.status);
@@ -883,7 +948,7 @@ class AnalyzerDisplay extends StatelessWidget {
       await controller.requestPermission();
       return;
     }
-    final accepted = await showDialog<bool>(
+    final accepted = await showDesktopDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(tr('USB-Audio aufnehmen')),
@@ -918,18 +983,61 @@ class AnalyzerDisplay extends StatelessWidget {
       ]),
       builder: (context, _) {
         final f = controller.frame;
-        final source = analyzerLoopbackSource(deviceController);
-        final tap = source == null
+        final inputDevice = deviceController?.variant?.hasInput == true;
+        final captureRoute = analyzerCapturePairs(
+          deviceController,
+          controller.captureChannels,
+        ).where((r) => r.index == controller.sourcePair).firstOrNull;
+        final analogRoute = inputDevice && controller.sourcePair == 0
+            ? analogCaptureRoute(deviceController!)
+            : null;
+        // A confirmed loopback is still a valid analyzer source. Only claim
+        // Analog 1/2 after the same checks as the input meters, including all
+        // outputs and pending writes. Unknown/colliding routes show a hint.
+        final analogHint =
+            analogRoute == null ||
+                analogRoute.analog ||
+                captureRoute?.output != null
+            ? null
+            : analogRoute.loopbacks.isNotEmpty
+            ? trf('Aufnahme 1/2 durch Loopback von {Ausgang} belegt', {
+                'Ausgang': outputsFor(deviceController!.variant!)
+                    .where((o) => analogRoute.loopbacks.contains(o.address))
+                    .map((o) => o.name)
+                    .join(', '),
+              })
+            : tr('Aufnahme 1/2 nicht als Analog-Eingang bestätigt');
+        final source = inputDevice
+            ? outputsFor(deviceController!.variant!)
+                  .where((o) => o.address == captureRoute?.output)
+                  .firstOrNull
+            : analyzerLoopbackSource(deviceController);
+        final tap = inputDevice
+            ? captureRoute?.tap ?? 0
+            : source == null
             ? 0
             : decodeLoopback(
                 deviceController!.value(source.address, OutIdx.loopback)!,
                 hasInput: deviceController!.variant!.hasInput,
               ).tap;
-        final sourceText = source != null
-            ? '${deviceController?.variant?.isDac == true ? tr('Gilt für alle Ausgänge') : source.name} · ${tr('Loopback')} · ${tr(['Aus', 'pre FX', 'post FX', 'post −6 dB'][tap])}'
-            : deviceController?.variant?.isDac == true
-            ? tr('Loopback aus')
-            : tr('Analogeingang');
+        final sourceText =
+            analogHint ??
+            (source != null
+                ? '${deviceController?.variant?.isDac == true ? tr('Gilt für alle Ausgänge') : source.name} · ${tr('Loopback')} · ${tr(['Aus', 'pre FX', 'post FX', 'post −6 dB'][tap])}'
+                : deviceController?.variant?.isDac == true
+                ? tr('Loopback aus')
+                : tr('Analogeingang'));
+        final captureLabel =
+            controller.captureChannels > 2 && analogHint == null
+            ? analyzerCaptureSourceLabel(
+                deviceController,
+                controller.captureChannels,
+                controller.sourcePair,
+              )
+            : '${tr('USB 1/2')} · $sourceText';
+        final loopbackLabel = trf('Loopback: {Quelle}', {
+          'Quelle': captureLabel,
+        });
         final hasData =
             f != null &&
             (controller.status == AnalyzerStatus.running ||
@@ -949,7 +1057,7 @@ class AnalyzerDisplay extends StatelessWidget {
               info: [
                 if (hasData && !spectrumOnly)
                   [
-                    '${tr('USB 1/2')} · $sourceText · ${f.sampleRate / 1000} kHz',
+                    '$loopbackLabel · ${f.sampleRate / 1000} kHz',
                     if (controller.calibrationOffset != 0)
                       trf('kalibriert {offset} dB', {
                         'offset': analyzerCalibrationDb(
@@ -957,7 +1065,9 @@ class AnalyzerDisplay extends StatelessWidget {
                         ),
                       }),
                     if (controller.status == AnalyzerStatus.silent)
-                      source == null
+                      controller.captureChannels > 2
+                          ? tr('Kein Signal.')
+                          : source == null
                           ? tr('Kein Signal. Loopback aktivieren.')
                           : tr('Kein Signal.'),
                   ].join(' · '),
@@ -1051,12 +1161,14 @@ class AnalyzerDisplay extends StatelessWidget {
                                   showToolSelector:
                                       showToolSelector && actions == null,
                                 );
-                                final levels = hasData
-                                    ? _HorizontalLevels(
+                                final levels = !hasData
+                                    ? null
+                                    : analogHint != null
+                                    ? _AnalyzerLevelHint(analogHint)
+                                    : _HorizontalLevels(
                                         controller: controller,
                                         color: analyzerColor(deviceController),
-                                      )
-                                    : null;
+                                      );
                                 if (constraints.maxWidth < 600) {
                                   return Column(
                                     crossAxisAlignment:
@@ -1090,7 +1202,12 @@ class AnalyzerDisplay extends StatelessWidget {
                     Expanded(
                       child: hasData
                           ? compact
-                                ? _compactData(context, f, side: sideControls)
+                                ? _compactData(
+                                    context,
+                                    f,
+                                    side: sideControls,
+                                    levelsHint: analogHint,
+                                  )
                                 : Row(children: [Expanded(child: _spectrum())])
                           : Stack(
                               children: [
@@ -1123,7 +1240,7 @@ class AnalyzerDisplay extends StatelessWidget {
                                                   controller,
                                                 ),
                                           textAlign: TextAlign.center,
-                                          style: ts(
+                                          style: (usesDesktopPopups ? dts : ts)(
                                             compact ? 12 : 16,
                                             color: Palette.muted,
                                           ),
@@ -1221,13 +1338,17 @@ class AnalyzerDisplay extends StatelessWidget {
     BuildContext context,
     AnalyzerFrame frame, {
     Widget? side,
+    String? levelsHint,
   }) {
     final view = _mainView(context);
-    final levels = _CompactLevels(
-      controller: controller,
-      color: analyzerColor(deviceController),
-      top: side != null,
-    );
+    final levels = levelsHint != null
+        ? _AnalyzerLevelHint(levelsHint)
+        : _CompactLevels(
+            controller: controller,
+            color: analyzerColor(deviceController),
+            top: side != null,
+            showValues: showLevelValues,
+          );
     if (view == AnalyzerMainView.levels) return levels;
     return Row(
       children: [
@@ -1257,8 +1378,27 @@ class AnalyzerDisplay extends StatelessWidget {
   Widget _spectrum() => _AnalyzerSpectrum(
     controller: controller,
     compact: compact,
+    desktopPeaks: desktopPeaks,
     deviceController: deviceController,
     np: np,
+  );
+}
+
+class _AnalyzerLevelHint extends StatelessWidget {
+  const _AnalyzerLevelHint(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    child: Padding(
+      padding: const EdgeInsets.all(8),
+      child: Text(
+        text,
+        key: const ValueKey('analyzer-levels-hint'),
+        textAlign: TextAlign.center,
+        style: (usesDesktopPopups ? dts : ts)(12, color: Palette.muted),
+      ),
+    ),
   );
 }
 
@@ -1269,9 +1409,13 @@ class _AnalyzerSpectrum extends StatefulWidget {
     required this.compact,
     this.deviceController,
     this.np,
+    this.desktop = false,
+    this.desktopPeaks = false,
   });
   final AnalyzerController controller;
   final bool compact;
+  final bool desktop;
+  final bool desktopPeaks;
   final Adi2Controller? deviceController;
   final NowPlaying? np;
   @override
@@ -1293,15 +1437,22 @@ class _AnalyzerSpectrumState extends State<_AnalyzerSpectrum> {
         widget.controller.bars,
         widget.controller.bandResolution,
         tr('dB'),
+        usesDesktopPopups
+            ? MediaQuery.textScalerOf(context)
+            : TextScaler.noScaling,
       );
       if (_scaleKey != key) {
         _scaleKey = key;
         _scale = AnalyzerSpectrumScale(
           size: bounds.biggest,
           compact: widget.compact,
+          desktop: usesDesktopPopups,
           range: AppSettings.instance.analyzerRange,
           bars: widget.controller.bars,
           resolution: widget.controller.bandResolution,
+          textScaler: usesDesktopPopups
+              ? MediaQuery.textScalerOf(context)
+              : TextScaler.noScaling,
         );
       }
       final scale = _scale!;
@@ -1324,7 +1475,10 @@ class _AnalyzerSpectrumState extends State<_AnalyzerSpectrum> {
                 painter: _SpectrumPainter(
                   widget.controller,
                   compact: widget.compact,
+                  // Auch im Desktop-Design die gewählte Analyzer-Farbe.
                   color: analyzerColor(widget.deviceController),
+                  desktop: widget.desktop,
+                  desktopPeaks: widget.desktop || widget.desktopPeaks,
                   scale: scale,
                 ),
               ),
@@ -1415,7 +1569,10 @@ class _AnalyzerInfoOverlayState extends State<_AnalyzerInfoOverlay> {
                   widget.info,
                   key: const ValueKey('analyzer-diagnostics'),
                   textAlign: TextAlign.center,
-                  style: ts(12, color: Palette.muted),
+                  style: (usesDesktopPopups ? dts : ts)(
+                    12,
+                    color: Palette.muted,
+                  ),
                 ),
               ),
             ),
@@ -1446,7 +1603,10 @@ class _AnalyzerInfoOverlayState extends State<_AnalyzerInfoOverlay> {
                       child: Text(
                         widget.info,
                         key: const ValueKey('analyzer-diagnostics'),
-                        style: ts(11, color: Palette.text),
+                        style: (usesDesktopPopups ? dts : ts)(
+                          11,
+                          color: Palette.text,
+                        ),
                       ),
                     ),
                   ),
@@ -1465,12 +1625,14 @@ class _CompactLevels extends StatelessWidget {
     required this.controller,
     required this.color,
     this.top = false,
+    this.showValues = true,
   });
   final AnalyzerController controller;
   final Color color;
 
   /// Oben in der Spalte statt mittig (Desktop mit Seitenspalte).
   final bool top;
+  final bool showValues;
 
   @override
   Widget build(BuildContext context) => RepaintBoundary(
@@ -1481,10 +1643,15 @@ class _CompactLevels extends StatelessWidget {
           ? MainAxisAlignment.start
           : MainAxisAlignment.center,
       children: [
-        Text(
-          tr('Peak / RMS · dBFS'),
-          style: ts(10, color: Palette.muted, height: 1),
-        ),
+        if (showValues)
+          Text(
+            tr('Peak / RMS · dBFS'),
+            style: (usesDesktopPopups ? dts : ts)(
+              10,
+              color: Palette.muted,
+              height: 1,
+            ),
+          ),
         for (var ch = 0; ch < 2; ch++)
           AnalyzerLevelBar(
             controller: controller,
@@ -1492,6 +1659,7 @@ class _CompactLevels extends StatelessWidget {
             color: color,
             height: 10,
             compactRow: true,
+            showValues: showValues,
           ),
       ],
     ),
@@ -1530,6 +1698,8 @@ class _AnalyzerPeakControls extends StatelessWidget {
           size: size,
           onPressed: controller.peakHold ? controller.resetPeaks : null,
         ),
+        const SizedBox(width: 8),
+        ClipResetButton(controller: controller),
       ],
     );
   }
@@ -1583,7 +1753,10 @@ class _HorizontalLevels extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        Text(tr('Peak / RMS · dBFS'), style: ts(12, color: Palette.muted)),
+        Text(
+          tr('Peak / RMS · dBFS'),
+          style: (usesDesktopPopups ? dts : ts)(12, color: Palette.muted),
+        ),
         for (var ch = 0; ch < 2; ch++)
           Padding(
             padding: const EdgeInsets.only(top: 3),
@@ -1592,7 +1765,10 @@ class _HorizontalLevels extends StatelessWidget {
                 SizedBox(
                   key: ValueKey('analyzer-channel-$ch'),
                   width: 18,
-                  child: Text(tr(ch == 0 ? 'L' : 'R'), style: ts(18)),
+                  child: Text(
+                    tr(ch == 0 ? 'L' : 'R'),
+                    style: (usesDesktopPopups ? dts : ts)(18),
+                  ),
                 ),
                 const SizedBox(width: 6),
                 Expanded(
@@ -1611,7 +1787,11 @@ class _HorizontalLevels extends StatelessWidget {
                   child: Row(
                     children: [
                       for (var metric = 0; metric < 2; metric++) ...[
-                        if (metric == 1) Text(' / ', style: ts(18)),
+                        if (metric == 1)
+                          Text(
+                            ' / ',
+                            style: (usesDesktopPopups ? dts : ts)(18),
+                          ),
                         Expanded(
                           child: _AnalyzerNumber(
                             key: ValueKey('analyzer-number-$ch-$metric'),
@@ -1640,8 +1820,11 @@ class AnalyzerSpectrumScale {
     required int range,
     required bool bars,
     required AnalyzerBandResolution resolution,
+    TextScaler textScaler = TextScaler.noScaling,
+    bool desktop = false,
   }) {
-    textStyle = ts(compact ? 8 : 10, color: Palette.muted);
+    final style = (desktop ? dts : ts)(compact ? 8 : 10, color: Palette.muted);
+    textStyle = style.copyWith(fontSize: textScaler.scale(style.fontSize!));
     Size measure(String value) {
       final painter = TextPainter(
         text: TextSpan(text: value, style: textStyle),
@@ -1660,13 +1843,20 @@ class AnalyzerSpectrumScale {
       size.height - labelSize.height - 4,
     );
     unitLabel = Offset.zero & measure(tr('dB'));
-    final low = resolution.centre(0) / resolution.edgeRatio;
+    final low = resolution.dcCutoff;
+    final cell = area.width / resolution.count;
     final high = resolution.centre(resolution.count - 1) * resolution.edgeRatio;
-    frequencyX = (hz) =>
-        area.left +
-        (bars ? math.log(hz / low) / math.log(high / low) : logFrequency(hz))
-                .clamp(0.0, 1.0) *
-            area.width;
+    frequencyX = (hz) {
+      if (bars && hz == 0) {
+        return analyzerBarBounds(area, resolution, 0).center.dx;
+      }
+      final fraction =
+          (bars ? math.log(hz / low) / math.log(high / low) : logFrequency(hz))
+              .clamp(0.0, 1.0);
+      return area.left +
+          (bars ? cell : 0) +
+          fraction * (area.width - (bars ? cell : 0));
+    };
     if (area.width <= 0 || area.height <= 0) return;
     // Auch mit der 32-px-Knopfzeile müssen die dB-Beschriftungen in kurzen
     // Graphen auseinanderbleiben. Nur Teiler des Bereichs verwenden, damit
@@ -1690,7 +1880,9 @@ class AnalyzerSpectrumScale {
         valueSize.height,
       );
     }
-    const frequencies = [
+    final frequencies = [
+      if (bars) 0.0,
+      16.0,
       20.0,
       50.0,
       100.0,
@@ -1732,8 +1924,11 @@ class AnalyzerSpectrumScale {
   late final double Function(double) frequencyX;
   final frequencyLabels = <double, Rect>{};
   final levelLabels = <int, Rect>{};
-  static String frequencyText(double hz) =>
-      hz >= 1000 ? '${(hz / 1000).toInt()}k' : '${hz.toInt()}';
+  static String frequencyText(double hz) => hz == 0
+      ? 'DC'
+      : hz >= 1000
+      ? '${(hz / 1000).toInt()}k'
+      : '${hz.toInt()}';
 }
 
 /// Static axes and text keep their own cached display list between audio frames.
@@ -1791,11 +1986,16 @@ class _SpectrumPainter extends CustomPainter {
     required this.compact,
     required this.color,
     required this.scale,
+    this.desktop = false,
+    this.desktopPeaks = false,
   }) : super(repaint: controller);
   final AnalyzerSpectrumScale scale;
   final Color color;
   final AnalyzerController controller;
   final bool compact;
+  final bool desktop;
+  final bool desktopPeaks;
+  Color get peakColor => analyzerPeakColor(color);
   @override
   void paint(Canvas canvas, Size size) {
     final area = scale.area;
@@ -1811,7 +2011,7 @@ class _SpectrumPainter extends CustomPainter {
     final envelope = controller.bars ? controller.bands : controller.spectrum;
     void draw(List<double> values, bool held) {
       final paint = Paint()
-        ..color = held ? Color.lerp(color, Colors.white, 0.55)! : color
+        ..color = held ? peakColor : color
         ..strokeWidth = held ? 1 : 1.5
         ..style = PaintingStyle.stroke;
       if (controller.bars) {
@@ -1826,15 +2026,27 @@ class _SpectrumPainter extends CustomPainter {
               paint,
             );
           } else {
-            canvas.drawRect(
-              Rect.fromLTRB(
-                left,
-                y(values[i]),
-                math.max(left, right),
-                area.bottom,
-              ),
-              paint..style = PaintingStyle.fill,
+            final rect = Rect.fromLTRB(
+              left,
+              y(values[i]),
+              math.max(left, right),
+              area.bottom,
             );
+            paint.style = PaintingStyle.fill;
+            if (desktop) {
+              // Verlauf aus der gewählten Analyzer-Farbe (unten dunkler).
+              paint.shader = LinearGradient(
+                begin: Alignment.bottomCenter,
+                end: Alignment.topCenter,
+                colors: [
+                  Color.lerp(color, Colors.black, 0.48)!,
+                  Color.lerp(color, Colors.black, 0.2)!,
+                  color,
+                ],
+                stops: const [0, 0.55, 1],
+              ).createShader(area);
+            }
+            canvas.drawRect(rect, paint);
           }
         }
       } else {
@@ -1881,6 +2093,8 @@ class _SpectrumPainter extends CustomPainter {
   bool shouldRepaint(_SpectrumPainter oldDelegate) =>
       controller != oldDelegate.controller ||
       compact != oldDelegate.compact ||
+      desktop != oldDelegate.desktop ||
+      desktopPeaks != oldDelegate.desktopPeaks ||
       color != oldDelegate.color ||
       scale != oldDelegate.scale;
 }
@@ -1918,10 +2132,12 @@ class AnalyzerLevelBar extends StatefulWidget {
     this.controller,
     this.channel = 0,
     this.compactRow = false,
+    this.showValues = true,
   }) : _initialLevels = (peak: peak, rms: rms, clipped: clipped);
   final ({double peak, double rms, bool clipped}) _initialLevels;
   final double height;
   final bool compactRow;
+  final bool showValues;
   final Color color;
   final AnalyzerController? controller;
   final int channel;
@@ -1929,47 +2145,75 @@ class AnalyzerLevelBar extends StatefulWidget {
       controller?.frame?.displayPeak[channel] ?? _initialLevels.peak;
   double get rms =>
       controller?.frame?.displayRms[channel] ?? _initialLevels.rms;
-  bool get clipped =>
-      controller?.frame?.clipped[channel] ?? _initialLevels.clipped;
+  bool get clipped => controller == null
+      ? _initialLevels.clipped
+      : controller!.clips.held(controller!.captureClipMeter, channel);
   @override
   State<AnalyzerLevelBar> createState() => _AnalyzerLevelBarState();
 }
 
 class _AnalyzerLevelBarState extends State<AnalyzerLevelBar> {
-  final _values = _MeterText();
+  final _values = _MeterText(textAlign: TextAlign.right);
   final _label = _MeterText();
+  final _reserved = _MeterText();
+  @override
+  void initState() {
+    super.initState();
+    widget.controller?.sampleCaptureClips();
+  }
+
+  @override
+  void didUpdateWidget(AnalyzerLevelBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    widget.controller?.sampleCaptureClips();
+  }
+
   @override
   void dispose() {
     _values.dispose();
     _label.dispose();
+    _reserved.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final style = DefaultTextStyle.of(context).style.merge(ts(14, height: 1.2));
+    final style = DefaultTextStyle.of(context).style
+        .merge((usesDesktopPopups ? dts : ts)(14, height: 1.2));
     final scaler = MediaQuery.textScalerOf(context);
     final locale = Localizations.maybeLocaleOf(context);
     _values.configure(style, scaler, locale);
     _label.configure(style, scaler, locale);
+    _reserved.configure(style, scaler, locale);
+    final valueWidth = _reserved.layout('-199.9 / -199.9').width.ceilToDouble();
     final label = _label.layout(widget.channel == 0 ? 'L' : 'R');
-    return Semantics(
-      label: '${widget.channel == 0 ? 'L' : 'R'} · ${tr('Peak / RMS · dBFS')}',
-      child: ExcludeSemantics(
-        child: SizedBox(
-          width: double.infinity,
-          height: widget.compactRow
-              ? math.max(widget.height, label.height)
-              : widget.height,
-          child: CustomPaint(
-            key: widget.compactRow
-                ? ValueKey('analyzer-compact-values-${widget.channel}')
-                : null,
-            painter: _LevelPainter(
-              widget,
-              AppSettings.instance.analyzerRange,
-              _values,
-              _label,
+    return GestureDetector(
+      onTap: widget.controller == null
+          ? null
+          : () => widget.controller!.clips.reset(
+              widget.controller!.captureClipMeter,
+              widget.channel,
+            ),
+      child: Semantics(
+        label:
+            '${widget.channel == 0 ? 'L' : 'R'} · ${tr('Peak / RMS · dBFS')}',
+        child: ExcludeSemantics(
+          child: SizedBox(
+            width: double.infinity,
+            height: widget.compactRow
+                ? math.max(widget.height, label.height)
+                : widget.height,
+            child: CustomPaint(
+              key: widget.compactRow && widget.showValues
+                  ? ValueKey('analyzer-compact-values-${widget.channel}')
+                  : null,
+              painter: _LevelPainter(
+                widget,
+                AppSettings.instance.analyzerRange,
+                _values,
+                _label,
+                valueWidth,
+              ),
             ),
           ),
         ),
@@ -1981,6 +2225,8 @@ class _AnalyzerLevelBarState extends State<AnalyzerLevelBar> {
 /// Holds the native paragraph until its text/style actually changes. Each
 /// moving value has one entry, so long-running meters cannot grow a text cache.
 class _MeterText {
+  _MeterText({this.textAlign = TextAlign.start});
+  final TextAlign textAlign;
   TextStyle? _style;
   TextScaler? _scaler;
   Locale? _locale;
@@ -1995,11 +2241,12 @@ class _MeterText {
     _locale = locale;
   }
 
-  TextPainter layout(String text, [Color? color]) {
+  TextPainter layout(String text, [Color? color, double? width]) {
     if (_painter == null || text != _text || color != _color) {
       _text = text;
       _color = color;
       final painter = _painter ??= TextPainter(
+        textAlign: textAlign,
         textDirection: TextDirection.ltr,
         textScaler: _scaler!,
         locale: _locale,
@@ -2008,8 +2255,10 @@ class _MeterText {
         text: text,
         style: color == null ? _style : _style!.copyWith(color: color),
       );
-      painter.layout();
     }
+    // Align inside the reserved field, just like Text in a fixed SizedBox.
+    // Moving an unconstrained paragraph by its width rounds glyphs differently.
+    _painter!.layout(minWidth: width ?? 0, maxWidth: width ?? double.infinity);
     return _painter!;
   }
 
@@ -2020,19 +2269,24 @@ class _MeterText {
 }
 
 class _LevelPainter extends CustomPainter {
-  _LevelPainter(this.bar, this.range, this.values, this.label)
-    : super(repaint: bar.controller);
+  _LevelPainter(this.bar, this.range, this.values, this.label, this.valueWidth)
+    : super(
+        repaint: bar.controller == null
+            ? null
+            : Listenable.merge([bar.controller!, bar.controller!.clips]),
+      );
   final AnalyzerLevelBar bar;
   final int range;
   final _MeterText values, label;
+  final double valueWidth;
   TextStyle get textStyle => values._style!;
   Rect trackRect(Size size) {
     if (!bar.compactRow) return Offset.zero & size;
-    final text = _valueText();
+    final reservedWidth = bar.showValues ? valueWidth : 0.0;
     return Rect.fromLTWH(
       20,
       (size.height - bar.height) / 2,
-      math.max(0, size.width - 26 - text.width),
+      math.max(0, size.width - 26 - reservedWidth),
       bar.height,
     );
   }
@@ -2057,6 +2311,7 @@ class _LevelPainter extends CustomPainter {
   TextPainter _valueText() => values.layout(
     '${bar.peak.toStringAsFixed(1)} / ${bar.rms.toStringAsFixed(1)}',
     bar.clipped ? Palette.red : Palette.text,
+    valueWidth,
   );
   @override
   void paint(Canvas canvas, Size size) {
@@ -2069,7 +2324,7 @@ class _LevelPainter extends CustomPainter {
     canvas.drawRect(track, Paint()..color = Palette.surf2);
     canvas.drawRect(_rmsRect(track), Paint()..color = bar.color);
     canvas.drawRect(_peakRect(track), Paint()..color = peakColor);
-    if (bar.compactRow) {
+    if (bar.compactRow && bar.showValues) {
       final text = _valueText();
       text.paint(
         canvas,
@@ -2080,7 +2335,9 @@ class _LevelPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_LevelPainter oldDelegate) =>
-      bar != oldDelegate.bar || range != oldDelegate.range;
+      bar != oldDelegate.bar ||
+      range != oldDelegate.range ||
+      valueWidth != oldDelegate.valueWidth;
   @override
   bool shouldRebuildSemantics(_LevelPainter oldDelegate) => false;
 }
@@ -2099,7 +2356,7 @@ class _AnalyzerNumber extends StatefulWidget {
 }
 
 class _AnalyzerNumberState extends State<_AnalyzerNumber> {
-  final _text = _MeterText();
+  final _text = _MeterText(textAlign: TextAlign.right);
   @override
   void dispose() {
     _text.dispose();
@@ -2109,24 +2366,38 @@ class _AnalyzerNumberState extends State<_AnalyzerNumber> {
   @override
   Widget build(BuildContext context) {
     _text.configure(
-      DefaultTextStyle.of(context).style.merge(ts(18)),
+      DefaultTextStyle.of(context).style
+          .merge((usesDesktopPopups ? dts : ts)(18)),
       MediaQuery.textScalerOf(context),
       Localizations.maybeLocaleOf(context),
     );
-    final height = _text.layout('0').height;
-    return ExcludeSemantics(
-      child: SizedBox(
-        height: height,
-        child: CustomPaint(painter: _NumberPainter(widget, _text)),
+    final sample = _text.layout('-199.9');
+    final reservedSize = Size(sample.width, sample.height);
+    return GestureDetector(
+      onTap: () => widget.controller.clips.reset(
+        widget.controller.captureClipMeter,
+        widget.channel,
+      ),
+      child: ExcludeSemantics(
+        child: SizedBox(
+          height: reservedSize.height,
+          child: CustomPaint(
+            painter: _NumberPainter(widget, _text, reservedSize),
+          ),
+        ),
       ),
     );
   }
 }
 
 class _NumberPainter extends CustomPainter {
-  _NumberPainter(this.number, this.text) : super(repaint: number.controller);
+  _NumberPainter(this.number, this.text, this.reservedSize)
+    : super(
+        repaint: Listenable.merge([number.controller, number.controller.clips]),
+      );
   final _AnalyzerNumber number;
   final _MeterText text;
+  final Size reservedSize;
   @override
   void paint(Canvas canvas, Size size) {
     final frame = number.controller.frame;
@@ -2136,11 +2407,20 @@ class _NumberPainter extends CustomPainter {
         : frame.displayRms[number.channel];
     final paragraph = text.layout(
       value.toStringAsFixed(1),
-      frame.clipped[number.channel] ? Palette.red : Palette.text,
+      number.controller.clips.held(
+            number.controller.captureClipMeter,
+            number.channel,
+          )
+          ? Palette.red
+          : Palette.text,
+      reservedSize.width,
     );
     final scale = math.min(
       1.0,
-      math.min(size.width / paragraph.width, size.height / paragraph.height),
+      math.min(
+        size.width / reservedSize.width,
+        size.height / reservedSize.height,
+      ),
     );
     canvas.save();
     canvas.translate(
@@ -2154,9 +2434,23 @@ class _NumberPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_NumberPainter oldDelegate) =>
-      number != oldDelegate.number;
+      number != oldDelegate.number || reservedSize != oldDelegate.reservedSize;
   @override
   bool shouldRebuildSemantics(_NumberPainter oldDelegate) => false;
+}
+
+/// Optional desktop styling; Compact keeps the default control sizes.
+class _AnalyzerControlStyle extends InheritedWidget {
+  const _AnalyzerControlStyle({required this.subtle, required super.child});
+  final bool subtle;
+  static bool of(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<_AnalyzerControlStyle>()
+          ?.subtle ??
+      false;
+  @override
+  bool updateShouldNotify(_AnalyzerControlStyle oldWidget) =>
+      subtle != oldWidget.subtle;
 }
 
 /// Kleiner Symbolknopf für die Infozeile unter dem Graphen.
@@ -2176,26 +2470,31 @@ class _SmallIconButton extends StatelessWidget {
   final VoidCallback? onPressed;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: EdgeInsets.only(left: leadingPadding),
-    child: IconButton(
-      tooltip: tooltip,
-      // Breiter und mit Rahmen wie die Textknöpfe: leichter zu treffen.
-      constraints: const BoxConstraints.tightFor(width: 44, height: 32),
-      style: IconButton.styleFrom(
-        fixedSize: const Size(44, 32),
-        minimumSize: const Size(44, 32),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        side: const BorderSide(color: Palette.line),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+  Widget build(BuildContext context) {
+    final subtle = _AnalyzerControlStyle.of(context);
+    final size = subtle ? const Size(28, 26) : const Size(44, 32);
+    return Padding(
+      padding: EdgeInsets.only(left: subtle ? 3 : leadingPadding),
+      child: IconButton(
+        tooltip: tooltip,
+        constraints: BoxConstraints.tight(size),
+        style: IconButton.styleFrom(
+          fixedSize: size,
+          minimumSize: size,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          side: subtle
+              ? BorderSide.none
+              : const BorderSide(color: Palette.line),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+        ),
+        padding: EdgeInsets.zero,
+        iconSize: subtle ? 16 : 20,
+        color: color ?? (subtle ? Palette.muted : null),
+        icon: Icon(icon),
+        onPressed: onPressed,
       ),
-      padding: EdgeInsets.zero,
-      iconSize: 20,
-      color: color,
-      icon: Icon(icon),
-      onPressed: onPressed,
-    ),
-  );
+    );
+  }
 }
 
 /// Kleiner Knopf mit Text für die Infozeile unter dem Graphen.
@@ -2213,32 +2512,45 @@ class _SmallTextButton extends StatelessWidget {
   final Size? size;
 
   @override
-  Widget build(BuildContext context) => OutlinedButton(
-    onPressed: onPressed,
-    style: OutlinedButton.styleFrom(
-      minimumSize: Size(0, size?.height ?? 28),
-      fixedSize: size ?? const Size.fromHeight(28),
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      visualDensity: VisualDensity.standard,
-      backgroundColor: selected ? Palette.amber : null,
-      foregroundColor: selected ? Palette.bg : Palette.text,
-      side: BorderSide(color: selected ? Palette.amber : Palette.line),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-    ),
-    child: Text(
-      label,
-      maxLines: 1,
-      // Farbe aus dem Knopfzustand: dunkel auf Amber, wenn ausgewählt.
-      style: ts(
-        11,
-        weight: 600,
-        color: onPressed == null
-            ? Palette.muted
-            : selected
-            ? Palette.bg
-            : Palette.text,
+  Widget build(BuildContext context) {
+    final subtle = _AnalyzerControlStyle.of(context);
+    final buttonSize = subtle
+        ? Size.fromHeight(
+            math.max(
+              24.0,
+              MediaQuery.textScalerOf(context).scale(10) * 1.2 + 6,
+            ),
+          )
+        : size;
+    return OutlinedButton(
+      onPressed: onPressed,
+      style: OutlinedButton.styleFrom(
+        minimumSize: Size(0, buttonSize?.height ?? 28),
+        fixedSize: buttonSize ?? const Size.fromHeight(28),
+        padding: EdgeInsets.symmetric(horizontal: subtle ? 6 : 12),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: VisualDensity.standard,
+        backgroundColor: selected && !subtle ? Palette.amber : null,
+        foregroundColor: selected ? Palette.bg : Palette.text,
+        side: subtle && !selected
+            ? BorderSide.none
+            : BorderSide(color: selected ? Palette.amber : Palette.line),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
       ),
-    ),
-  );
+      child: Text(
+        label,
+        maxLines: 1,
+        // Farbe aus dem Knopfzustand: dunkel auf Amber, wenn ausgewählt.
+        style: (usesDesktopPopups ? dts : ts)(
+          subtle ? 10 : 11,
+          weight: subtle ? 500 : 600,
+          color: onPressed == null
+              ? Palette.muted
+              : selected
+              ? (subtle ? Palette.amber : Palette.bg)
+              : (subtle ? Palette.muted : Palette.text),
+        ),
+      ),
+    );
+  }
 }

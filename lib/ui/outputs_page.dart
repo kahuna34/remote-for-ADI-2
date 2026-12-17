@@ -1,8 +1,28 @@
+import 'clip_indicator.dart';
+import 'meter_value_field.dart';
+import 'desktop/desktop_sync_data.dart';
+import 'desktop/desktop_popup.dart';
+import 'desktop/desktop_loopback_flow.dart';
+import '../device/loopback_routing.dart';
+import '../analyzer/analyzer_controller.dart';
+import '../analyzer/analyzer_multichannel.dart';
+import '../analyzer/analyzer_routing.dart';
+import '../desktop/desktop_windows.dart';
+import '../media/now_playing.dart';
+import '../media/player_source.dart';
+import 'analyzer_panel.dart';
+import 'loopback_feedback.dart';
+import 'device_setup_section.dart';
+import 'desktop/desktop_widgets.dart';
+import 'desktop/desktop_meter.dart';
+import 'desktop/desktop_level_data.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../l10n/l10n.dart';
 import '../app_settings.dart';
@@ -18,8 +38,10 @@ import '../easy/easy_long_press.dart';
 import 'easy_tile_grid.dart';
 import '../protocol/adi2_codec.dart';
 import '../protocol/adi2_params.dart';
+import '../protocol/usb_record_channels.dart';
 import 'eq_page.dart';
 import 'param_tile.dart';
+import 'source_option.dart';
 import 'protection_page.dart';
 import 'signal_flow.dart';
 import 'signal_flow_data.dart';
@@ -29,6 +51,8 @@ import 'volume_ring.dart';
 import 'responsive_layout.dart';
 
 part 'easy_mode_panel.dart';
+part 'desktop/desktop_overview.dart';
+part 'desktop/desktop_channel_strip.dart';
 
 class OutputInfo {
   const OutputInfo(this.address, this.name, this.phones);
@@ -58,8 +82,16 @@ class OutputsPage extends StatefulWidget {
     this.editorOutput,
     this.previewTile,
     this.previewColor = EasyTileColor.graphite,
+    this.desktopAnalyzer,
+    this.desktopOutputsOnly = false,
+    this.desktopNowPlaying,
+    this.onManageSetups,
   });
   final Adi2Controller ctrl;
+  final AnalyzerController? desktopAnalyzer;
+  final bool desktopOutputsOnly;
+  final NowPlaying? desktopNowPlaying;
+  final VoidCallback? onManageSetups;
   final VoidCallback? onOutputSelected;
   final EasyLayout? easyLayout;
 
@@ -192,6 +224,7 @@ class _OutputsPageState extends State<OutputsPage> {
       v,
       phones: o.phones,
       ess: c.hasEss,
+      basicMode: c.reportedBasicMode,
     ).firstWhere((d) => d.index == OutIdx.refLevel);
     final cur = c.valueOr(o.address, OutIdx.refLevel, 0);
     final table = refTable(v, o.address);
@@ -199,7 +232,7 @@ class _OutputsPageState extends State<OutputsPage> {
         ? table[index] - table[cur]
         : 0.0;
     var compensate = true;
-    final ok = await showDialog<bool>(
+    final ok = await showDesktopDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setD) => AlertDialog(
@@ -310,83 +343,98 @@ class _OutputsPageState extends State<OutputsPage> {
       v,
       phones: o.phones,
       ess: c.hasEss,
+      basicMode: c.reportedBasicMode,
     ).firstWhere((x) => x.index == OutIdx.refLevel);
     final cur = c.valueOr(o.address, OutIdx.refLevel, 0);
     final autoRef = c.value(o.address, OutIdx.autoRef);
     // DAC: Line-Pegel gelten für RCA, XLR liegt 6 dB höher.
     final rca = v.isDac && o.address == Adi2Addr.line;
 
-    final picked = await showModalBottomSheet<int>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                trf('Ref Level, {ausgang}', {
-                  'ausgang': rca ? '${o.name} RCA' : o.name,
-                }),
-                style: ts(18, weight: 600),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  if (autoRef != null)
-                    ChoiceChip(
-                      label: Text(tr('Auto')),
-                      selected: autoRef == 1,
-                      onSelected: (_) => Navigator.pop(ctx, -1),
-                      selectedColor: Palette.amber,
-                      backgroundColor: Palette.bg,
-                      labelStyle: ts(
-                        14,
-                        weight: 600,
-                        color: autoRef == 1 ? Palette.bg : Palette.text,
-                      ),
-                      showCheckmark: false,
-                    ),
-                  for (var i = d.min; i <= d.max; i++)
-                    ChoiceChip(
-                      label: rca
-                          ? Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(d.format(i)),
-                                Text(
-                                  _refXlr(o, i),
-                                  style: ts(
-                                    11,
-                                    color: Palette.muted,
-                                    narrow: true,
-                                  ),
-                                ),
-                              ],
-                            )
-                          : Text(d.format(i)),
-                      selected: i == cur && autoRef != 1,
-                      onSelected: i == cur && autoRef != 1
-                          ? null
-                          : (_) => Navigator.pop(ctx, i),
-                      selectedColor: Palette.surf2,
-                      backgroundColor: Palette.bg,
-                      side: BorderSide(
-                        color: i == cur ? Palette.amber : Palette.line,
-                      ),
-                      labelStyle: ts(14, weight: i == cur ? 600 : 500),
-                      showCheckmark: false,
-                    ),
-                ],
-              ),
+    final picked = usesDesktopPopups
+        ? await showDesktopChoice<int>(
+            context: context,
+            title: trf('Ref Level, {ausgang}', {'ausgang': o.name}),
+            value: autoRef == 1 ? -1 : cur,
+            items: [
+              if (autoRef != null) DesktopChoiceItem(-1, tr('Auto Ref Level')),
+              for (var i = d.min; i <= d.max; i++)
+                DesktopChoiceItem(
+                  i,
+                  rca ? '${d.format(i)} ${_refXlr(o, i)}' : d.format(i),
+                ),
             ],
-          ),
-        ),
-      ),
-    );
+          )
+        : await showDesktopPopup<int>(
+            context: context,
+            builder: (ctx) => SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      trf('Ref Level, {ausgang}', {
+                        'ausgang': rca ? '${o.name} RCA' : o.name,
+                      }),
+                      style: ts(18, weight: 600),
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (autoRef != null)
+                          designChoiceChip(
+                            label: Text(tr('Auto')),
+                            selected: autoRef == 1,
+                            onSelected: (_) => Navigator.pop(ctx, -1),
+                            selectedColor: Palette.amber,
+                            backgroundColor: Palette.bg,
+                            labelStyle: ts(
+                              14,
+                              weight: 600,
+                              color: autoRef == 1 ? Palette.bg : Palette.text,
+                            ),
+                            showCheckmark: false,
+                          ),
+                        for (var i = d.min; i <= d.max; i++)
+                          designChoiceChip(
+                            label: rca
+                                ? Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(d.format(i)),
+                                      Text(
+                                        _refXlr(o, i),
+                                        style: ts(
+                                          11,
+                                          color: Palette.muted,
+                                          narrow: true,
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : Text(d.format(i)),
+                            selected: i == cur && autoRef != 1,
+                            onSelected: i == cur && autoRef != 1
+                                ? null
+                                : (_) => Navigator.pop(ctx, i),
+                            selectedColor: Palette.surf2,
+                            backgroundColor: Palette.bg,
+                            side: BorderSide(
+                              color: i == cur ? Palette.amber : Palette.line,
+                            ),
+                            labelStyle: ts(14, weight: i == cur ? 600 : 500),
+                            showCheckmark: false,
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
     if (picked == null ||
         !mounted ||
         generation != _inputGeneration ||
@@ -480,71 +528,6 @@ class _OutputsPageState extends State<OutputsPage> {
     return def;
   }
 
-  /// Loslassen stoppt jede Anhebung sofort. Weiter nur nach Bestätigung.
-  Future<void> _onRelease(OutputInfo o) async {
-    if (c.hostReconnecting) return;
-    final generation = _inputGeneration;
-    final pending = c.stopVolumeRamp(o.address);
-    if (pending == null || !mounted) return;
-    // Beim Herunterdrehen bleibt oft ein winziger Rest über dem Gerätewert
-    // (Rundung des Geräts, leichtes Zurückrutschen des Fingers). Bis 1 dB
-    // nicht nachfragen: Die Lautstärke bleibt einfach etwas leiser.
-    final reached = c.value(o.address, OutIdx.volume);
-    if (reached != null && pending - reached <= 10) return;
-    final now = c.valueOr(o.address, OutIdx.volume, pending) / 10;
-    final go = await showModalBottomSheet<bool>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(tr('Anhebung angehalten'), style: ts(20, weight: 600)),
-              const SizedBox(height: 10),
-              Text(
-                trf(
-                  '{name} steht jetzt auf {wert}. Weiter langsam auf {ziel} anheben?',
-                  {
-                    'name': o.name,
-                    'wert': fmtDb(now),
-                    'ziel': fmtDb(pending / 10),
-                  },
-                ),
-                style: ts(15, color: Palette.muted, height: 1.4),
-              ),
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: () => Navigator.pop(ctx, false),
-                      child: Text(tr('Hier stoppen')),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _SoftButton(
-                      label: tr('Weiter anheben'),
-                      onTap: () => Navigator.pop(ctx, true),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (go == true &&
-        mounted &&
-        generation == _inputGeneration &&
-        !c.hostReconnecting) {
-      c.setVolume(o.address, pending);
-    }
-  }
-
   void _storeRecall(int a, int raw) {
     c.setRecall(a, raw);
     ScaffoldMessenger.of(context)
@@ -552,10 +535,15 @@ class _OutputsPageState extends State<OutputsPage> {
       ..showSnackBar(
         SnackBar(
           content: Text(
-            trf(
-              'Recall gespeichert: {wert}. Tippen stellt ihn wieder ein, lang drücken überschreibt.',
-              {'wert': fmtDb(raw / 10)},
-            ),
+            hostHasInterface
+                ? trf(
+                    'Recall gespeichert: {wert}. Klicken stellt ihn wieder ein, Rechtsklick öffnet die Einstellungen zum Überschreiben.',
+                    {'wert': fmtDb(raw / 10)},
+                  )
+                : trf(
+                    'Recall gespeichert: {wert}. Tippen stellt ihn wieder ein, lang drücken überschreibt.',
+                    {'wert': fmtDb(raw / 10)},
+                  ),
           ),
         ),
       );
@@ -568,7 +556,44 @@ class _OutputsPageState extends State<OutputsPage> {
     List<ParamDef> defs, {
     String? note,
   }) {
-    return showModalBottomSheet<void>(
+    if (usesDesktopPopups) {
+      return showDesktopPopup<void>(
+        context: context,
+        builder: (ctx) => ListenableBuilder(
+          listenable: c,
+          builder: (ctx, _) => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                title,
+                style: (usesDesktopPopups ? dts : ts)(18, weight: 600),
+              ),
+              if (note != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(
+                    note,
+                    style: (usesDesktopPopups ? dts : ts)(
+                      13,
+                      color: Palette.muted,
+                    ),
+                  ),
+                ),
+              for (final d in defs)
+                ParamTile(
+                  ctrl: c,
+                  address: address,
+                  def: d,
+                  desktop: true,
+                  choiceButtons: true,
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+    return showDesktopPopup<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -586,14 +611,21 @@ class _OutputsPageState extends State<OutputsPage> {
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
-                child: Text(title, style: ts(18, weight: 600)),
+                child: Text(
+                  title,
+                  style: (usesDesktopPopups ? dts : ts)(18, weight: 600),
+                ),
               ),
               if (note != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
                   child: Text(
                     note,
-                    style: ts(13, color: Palette.muted, height: 1.4),
+                    style: (usesDesktopPopups ? dts : ts)(
+                      13,
+                      color: Palette.muted,
+                      height: 1.4,
+                    ),
                   ),
                 ),
               for (final d in defs)
@@ -609,7 +641,7 @@ class _OutputsPageState extends State<OutputsPage> {
     final dualOff = !c.variant!.isDac && c.valueOr(Adi2Addr.device, 8, 0) == 0;
     // Aktuellen Ausgang direkt vormerken, wenn noch nichts gekoppelt ist.
     if (c.opts.linked.isEmpty) c.setLinked(current, true);
-    showModalBottomSheet<void>(
+    showDesktopPopup<void>(
       context: context,
       builder: (ctx) => SafeArea(
         child: ListenableBuilder(
@@ -620,13 +652,20 @@ class _OutputsPageState extends State<OutputsPage> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(tr('Link Volume'), style: ts(18, weight: 600)),
+                Text(
+                  tr('Link Volume'),
+                  style: (usesDesktopPopups ? dts : ts)(18, weight: 600),
+                ),
                 const SizedBox(height: 4),
                 Text(
                   tr(
                     'Gekoppelte Ausgänge ändern ihre Lautstärke gemeinsam um denselben Betrag. Jedes Volume Limit gilt weiter.',
                   ),
-                  style: ts(13, color: Palette.muted, height: 1.4),
+                  style: (usesDesktopPopups ? dts : ts)(
+                    13,
+                    color: Palette.muted,
+                    height: 1.4,
+                  ),
                 ),
                 const SizedBox(height: 12),
                 Wrap(
@@ -635,7 +674,7 @@ class _OutputsPageState extends State<OutputsPage> {
                   children: [
                     for (final x in outs)
                       if (!(dualOff && x.address == Adi2Addr.ph12))
-                        FilterChip(
+                        designFilterChip(
                           label: Text(x.name),
                           selected: c.opts.linked.contains(x.address),
                           onSelected: (on) => c.setLinked(x.address, on),
@@ -647,7 +686,10 @@ class _OutputsPageState extends State<OutputsPage> {
                                 ? Palette.amber
                                 : Palette.line,
                           ),
-                          labelStyle: ts(14, weight: 500),
+                          labelStyle: (usesDesktopPopups ? dts : ts)(
+                            14,
+                            weight: 500,
+                          ),
                         ),
                   ],
                 ),
@@ -655,7 +697,10 @@ class _OutputsPageState extends State<OutputsPage> {
                 if (c.opts.linked.length < 2)
                   Text(
                     tr('Mindestens zwei Ausgänge wählen.'),
-                    style: ts(13, color: Palette.amber),
+                    style: (usesDesktopPopups ? dts : ts)(
+                      13,
+                      color: Palette.amber,
+                    ),
                   ),
               ],
             ),
@@ -678,6 +723,22 @@ class _OutputsPageState extends State<OutputsPage> {
   }
 
   void _dimInfo() {
+    if (usesDesktopPopups) {
+      showDesktopPopup<void>(
+        context: context,
+        builder: (_) => DesktopSettingsGroup(
+          title: tr('Dim'),
+          children: [
+            Text(
+              tr(
+                'Dim senkt die Lautstärke um 20 dB. Am Gerät gibt es dafür keine Einstellungen.',
+              ),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
@@ -705,7 +766,7 @@ class _OutputsPageState extends State<OutputsPage> {
   }
 
   void _recallSheet(int a, String name) {
-    showModalBottomSheet<void>(
+    showDesktopPopup<void>(
       context: context,
       builder: (ctx) => SafeArea(
         child: ListenableBuilder(
@@ -721,7 +782,7 @@ class _OutputsPageState extends State<OutputsPage> {
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
                   child: Text(
                     trf('Recall, {name}', {'name': name}),
-                    style: ts(18, weight: 600),
+                    style: (usesDesktopPopups ? dts : ts)(18, weight: 600),
                   ),
                 ),
                 Padding(
@@ -730,14 +791,22 @@ class _OutputsPageState extends State<OutputsPage> {
                     tr(
                       'Tippen auf „Recall“ stellt diesen Wert ein, beim Anheben langsam.',
                     ),
-                    style: ts(13, color: Palette.muted, height: 1.4),
+                    style: (usesDesktopPopups ? dts : ts)(
+                      13,
+                      color: Palette.muted,
+                      height: 1.4,
+                    ),
                   ),
                 ),
                 ListTile(
                   title: Text(tr('Gespeicherter Wert')),
                   trailing: Text(
                     r == null ? tr('keiner') : fmtDb(r / 10),
-                    style: ts(15, weight: 500, color: Palette.amber),
+                    style: (usesDesktopPopups ? dts : ts)(
+                      15,
+                      weight: 500,
+                      color: Palette.amber,
+                    ),
                   ),
                 ),
                 ListTile(
@@ -771,57 +840,122 @@ class _OutputsPageState extends State<OutputsPage> {
   }
 
   Future<void> _pickChoice(int a, ParamDef d) async {
-    final cur = c.valueOr(a, d.index, d.def);
-    final picked = await showModalBottomSheet<int>(
-      context: context,
-      builder: (ctx) => ListenableBuilder(
-        listenable: c,
-        builder: (ctx, _) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(tr(d.name), style: ts(18, weight: 600)),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (var i = d.min; i <= d.max; i++)
-                      ChoiceChip(
-                        label: Text(d.format(i)),
-                        selected: i == cur,
-                        onSelected:
-                            i == cur || c.isParamValueDisabled(a, d.index, i)
-                            ? null
-                            : (_) => Navigator.pop(ctx, i),
-                        selectedColor: Palette.surf2,
-                        backgroundColor: Palette.bg,
-                        side: BorderSide(
-                          color:
-                              i == cur && !c.isParamValueDisabled(a, d.index, i)
-                              ? Palette.amber
-                              : Palette.line,
-                        ),
-                        labelStyle: ts(
-                          14,
-                          weight: i == cur ? 600 : 500,
-                          color: c.isParamValueDisabled(a, d.index, i)
-                              ? Palette.muted.withValues(alpha: 0.45)
-                              : Palette.text,
-                        ),
-                        showCheckmark: false,
-                      ),
-                  ],
+    if (d.index == OutIdx.source && c.outputSourceFollowsLine(a)) return;
+    if (d.index == OutIdx.daFilter && c.outputDaFilterFollowsLine(a)) return;
+    if (d.index == OutIdx.source) d = c.outputSourceDefinitionFor(a);
+    final cur = d.index == OutIdx.daFilter
+        ? c.outputDaFilterValue(a) ?? d.def
+        : c.valueOr(a, d.index, d.def);
+    final picked = usesDesktopPopups
+        ? await showDesktopChoice<int>(
+            context: context,
+            title: d.index == OutIdx.source && cur > d.max
+                ? '${tr(d.name)} · ${c.formatOutputSource(a)}'
+                : tr(d.name),
+            value: cur,
+            items: [
+              for (var i = d.min; i <= d.max; i++)
+                DesktopChoiceItem(
+                  i,
+                  d.index == OutIdx.source
+                      ? c.formatOutputSource(a, raw: i)
+                      : d.format(i),
+                  enabled: !c.isParamValueDisabled(a, d.index, i),
+                  disabledReason: d.index == OutIdx.source
+                      ? c.sourceDisabledReason(a, i)
+                      : null,
                 ),
-              ],
+            ],
+          )
+        : await showDesktopPopup<int>(
+            context: context,
+            isScrollControlled: d.index == OutIdx.source,
+            builder: (ctx) => ListenableBuilder(
+              listenable: c,
+              builder: (ctx, _) => SafeArea(
+                child: SingleChildScrollView(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          tr(d.name),
+                          style: (usesDesktopPopups ? dts : ts)(
+                            18,
+                            weight: 600,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        if (d.index == OutIdx.source && cur > d.max)
+                          Text(
+                            c.formatOutputSource(a),
+                            style: (usesDesktopPopups ? dts : ts)(14),
+                          ),
+                        if (d.index == OutIdx.source)
+                          ParamChoices(
+                            labels: [
+                              for (var i = d.min; i <= d.max; i++)
+                                c.formatOutputSource(a, raw: i),
+                            ],
+                            selected: cur - d.min,
+                            disabledIndices: {
+                              for (var i = d.min; i <= d.max; i++)
+                                if (c.isParamValueDisabled(a, d.index, i))
+                                  i - d.min,
+                            },
+                            disabledReasons: [
+                              for (var i = d.min; i <= d.max; i++)
+                                c.sourceDisabledReason(a, i),
+                            ],
+                            onSelected: (i) => Navigator.pop(ctx, i + d.min),
+                          )
+                        else
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (var i = d.min; i <= d.max; i++)
+                                designChoiceChip(
+                                  label: Text(d.format(i)),
+                                  selected: i == cur,
+                                  onSelected:
+                                      i == cur ||
+                                          c.isParamValueDisabled(a, d.index, i)
+                                      ? null
+                                      : (_) => Navigator.pop(ctx, i),
+                                  selectedColor: Palette.surf2,
+                                  backgroundColor: Palette.bg,
+                                  side: BorderSide(
+                                    color:
+                                        i == cur &&
+                                            !c.isParamValueDisabled(
+                                              a,
+                                              d.index,
+                                              i,
+                                            )
+                                        ? Palette.amber
+                                        : Palette.line,
+                                  ),
+                                  labelStyle: (usesDesktopPopups ? dts : ts)(
+                                    14,
+                                    weight: i == cur ? 600 : 500,
+                                    color: c.isParamValueDisabled(a, d.index, i)
+                                        ? Palette.muted.withValues(alpha: 0.45)
+                                        : Palette.text,
+                                  ),
+                                  showCheckmark: false,
+                                ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
-          ),
-        ),
-      ),
-    );
+          );
     if (picked != null && mounted) {
       if (d.index == OutIdx.crossfeed && picked > 0) {
         _lastCrossfeed[a] = picked;
@@ -831,9 +965,7 @@ class _OutputsPageState extends State<OutputsPage> {
   }
 
   void _stepTone(int address, EqBandDef band, int step) {
-    if (c.valueOr(address, EqIdx2.btEnable, 1) == 0) {
-      c.set(address, EqIdx2.btEnable, 1);
-    }
+    if (c.valueOr(address, EqIdx2.btEnable, 1) == 0) return;
     final raw = c.eqValue(address, band.gainIdx) ?? 0;
     c.setEq(
       address,
@@ -844,7 +976,7 @@ class _OutputsPageState extends State<OutputsPage> {
 
   void _toneSheet(OutputInfo output, EqBandDef band) {
     final address = output.address + 1;
-    showModalBottomSheet<void>(
+    showDesktopPopup<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -875,6 +1007,44 @@ class _OutputsPageState extends State<OutputsPage> {
     double growth = 0,
   }) {
     final address = output.address + 1;
+    final enabled = c.valueOr(address, EqIdx2.btEnable, 1) != 0;
+    if (hostHasInterface) {
+      return MainViewControlSurface(
+        id: band == eqBands.last
+            ? MainViewControl.treble
+            : MainViewControl.bass,
+        materialKey: ValueKey('${band.label}-tile'),
+        color: Palette.surf,
+        shape: _controlShape,
+        clipBehavior: Clip.antiAlias,
+        child: SizedBox(
+          width: double.infinity,
+          child: Opacity(
+            opacity: enabled ? 1 : 0.45,
+            child: _HostControlSlider(
+              key: ValueKey((c, address, band.gainIdx)),
+              // Ziel statt Gerätewert: die Schutzrampe (+0,5 dB je Takt)
+              // ließe den Fader sonst zurückspringen und nachkriechen.
+              raw: c.eqValue(address, band.gainIdx) ?? 0,
+              min: eqGainMinRaw,
+              max: eqGainMaxRaw,
+              enabled: enabled && !c.hostReconnecting,
+              label: tr(band.label),
+              name: band.label,
+              format: fmtGain,
+              vertical: true,
+              onSettings: () => _toneSheet(output, band),
+              onWrite: (raw) {
+                if (!c.hostReconnecting &&
+                    c.valueOr(address, EqIdx2.btEnable, 1) != 0) {
+                  c.setEq(address, band.gainIdx, raw);
+                }
+              },
+            ),
+          ),
+        ),
+      );
+    }
     void step(int direction) => _stepTone(address, band, direction);
     // Desktop: immer die kompakte Form (Wert oben bei der Bezeichnung). Beim
     // Ziehen der Fenstergröße wechselte sonst der Aufbau von Bass/Treble.
@@ -912,11 +1082,19 @@ class _OutputsPageState extends State<OutputsPage> {
                             label,
                             FittedBox(
                               fit: BoxFit.scaleDown,
-                              child: Text(
-                                fmtGain(c.eqValue(address, band.gainIdx) ?? 0),
-                                key: ValueKey('${band.label}-value'),
-                                maxLines: 1,
-                                style: buttonStatusStyle(context, active: true),
+                              child: MeterValueField(
+                                samples: const ['−19,9 dB', '+19,9 dB'],
+                                child: Text(
+                                  fmtGain(
+                                    c.eqValue(address, band.gainIdx) ?? 0,
+                                  ),
+                                  key: ValueKey('${band.label}-value'),
+                                  maxLines: 1,
+                                  style: buttonStatusStyle(
+                                    context,
+                                    active: true,
+                                  ),
+                                ),
                               ),
                             ),
                           ],
@@ -930,6 +1108,7 @@ class _OutputsPageState extends State<OutputsPage> {
                 band.label,
                 1,
                 () => step(1),
+                enabled: enabled,
                 width: isTablet(context) ? 64 : (compact ? 56 : 64),
                 height: 48 + 6 * growth,
               ),
@@ -942,10 +1121,13 @@ class _OutputsPageState extends State<OutputsPage> {
                       fit: BoxFit.scaleDown,
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 3),
-                        child: Text(
-                          fmtGain(c.eqValue(address, band.gainIdx) ?? 0),
-                          key: ValueKey('${band.label}-value'),
-                          style: buttonStatusStyle(context, active: true),
+                        child: MeterValueField(
+                          samples: const ['−19,9 dB', '+19,9 dB'],
+                          child: Text(
+                            fmtGain(c.eqValue(address, band.gainIdx) ?? 0),
+                            key: ValueKey('${band.label}-value'),
+                            style: buttonStatusStyle(context, active: true),
+                          ),
                         ),
                       ),
                     ),
@@ -958,6 +1140,7 @@ class _OutputsPageState extends State<OutputsPage> {
                 band.label,
                 -1,
                 () => step(-1),
+                enabled: enabled,
                 width: isTablet(context) ? 64 : (compact ? 56 : 64),
                 height: 48 + 6 * growth,
               ),
@@ -978,17 +1161,20 @@ class _OutputsPageState extends State<OutputsPage> {
     VoidCallback onStep, {
     double width = 44,
     double height = _controlHeight,
+    bool enabled = true,
   }) {
     return SizedBox(
       width: isTablet(context) ? math.max(48, width) : width,
       height: height,
       child: GestureDetector(
-        onLongPressStart: (_) => _startRepeat(address, step, onStep: onStep),
+        onLongPressStart: enabled
+            ? (_) => _startRepeat(address, step, onStep: onStep)
+            : null,
         onLongPressEnd: (_) => _stopRepeat(address),
         onLongPressCancel: () => _stopRepeat(address),
         child: InkWell(
           key: ValueKey('$name-${step > 0 ? 'plus' : 'minus'}'),
-          onTap: onStep,
+          onTap: enabled ? onStep : null,
           child: Center(
             child: Text(
               step > 0 ? '+' : '−',
@@ -1000,8 +1186,175 @@ class _OutputsPageState extends State<OutputsPage> {
     );
   }
 
+  /// Host-Hauptansicht: Balance über die ganze Breite, darunter links Bass mit
+  /// Ref Level, rechts Treble mit DA-Filter; die Fader enden mit dem Ring.
+  Widget _hostRingArea(
+    OutputInfo o,
+    int a,
+    BoxConstraints area,
+    double rowHeight,
+    double topSide,
+    ParamDef Function(int) def,
+    String hint,
+    Color hintColor,
+    Widget ring,
+    bool colorPreview,
+    bool compact,
+    double growth,
+  ) {
+    // Schmale Fader lassen dem Ring Breite; Luft über/unter dem Ring geht an
+    // die obere Knopfzeile und Balance, statt leer zu bleiben.
+    const side = 60.0;
+    final buttonsShown =
+        _fixedRef(o) ||
+        c.value(a, OutIdx.refLevel) != null ||
+        c.outputDaFilterValue(a) != null;
+    final ringWidth = math.max(0.0, area.maxWidth - 40 - 2 * side - 16);
+    final ringHeight =
+        math.min(ringWidth, isTablet(context) ? 420.0 : 300.0) *
+        volumeRingHeightRatio;
+    final fixed = (buttonsShown ? rowHeight + 8 : 0) + rowHeight + 8 + 8;
+    final spare = math.max(0.0, area.maxHeight - fixed - ringHeight);
+    final topHeight = math.min(rowHeight, 38.0);
+    final balanceHeight = rowHeight + math.min(spare, 32.0);
+    final ref = _fixedRef(o) || c.value(a, OutIdx.refLevel) != null
+        ? _SideButton(
+            key: const ValueKey('output-ref-level'),
+            controlId: MainViewControl.refLevel,
+            height: topHeight,
+            caption: tr('Ref Level'),
+            icon: _fixedRef(o) ? Icons.lock_outline : Icons.tune,
+            label: _fixedRef(o)
+                ? _fixedRefLabel(o)
+                : '${c.value(a, OutIdx.autoRef) == 1 ? '${tr('Auto')} ' : ''}'
+                      '${def(OutIdx.refLevel).format(c.valueOr(a, OutIdx.refLevel, 0))}',
+            on: !_fixedRef(o) && c.value(a, OutIdx.autoRef) == 1,
+            onTap: () => _pickRef(o),
+          )
+        : null;
+    final filter = c.outputDaFilterValue(a) != null
+        ? _SideButton(
+            key: const ValueKey('output-da-filter'),
+            controlId: MainViewControl.daFilter,
+            height: topHeight,
+            caption: tr('DA-Filter'),
+            icon: Icons.filter_alt_outlined,
+            label: c.formatOutputDaFilter(a),
+            on: false,
+            onTap: c.outputDaFilterFollowsLine(a)
+                ? null
+                : () => _pickChoice(a, def(OutIdx.daFilter)),
+          )
+        : null;
+    Widget fader(EqBandDef band) => SizedBox(
+      width: side,
+      child: _toneControl(o, band, compact, growth: growth),
+    );
+    final buttons = [?ref, ?filter];
+    return Padding(
+      key: const ValueKey('output-ring-area'),
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Oben: Ref Level und DA-Filter nebeneinander.
+          if (buttons.isNotEmpty) ...[
+            Row(
+              children: [
+                for (final (i, button) in buttons.indexed) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  Expanded(child: button),
+                ],
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
+          // Mitte: Bass | Ring | Treble, Fader so hoch wie der Ring.
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                fader(eqBands.firstWhere((b) => b.isBassTreble)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: LayoutBuilder(
+                          builder: (context, box) => Center(
+                            child: SizedBox(
+                              height: box.maxHeight,
+                              child: IgnorePointer(
+                                ignoring: colorPreview,
+                                child: ring,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (hint.isNotEmpty)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          top: 0,
+                          child: IgnorePointer(
+                            child: Text(
+                              hint,
+                              key: const ValueKey('output-hint-overlay'),
+                              maxLines: 1,
+                              textAlign: TextAlign.center,
+                              overflow: TextOverflow.ellipsis,
+                              style: (usesDesktopPopups ? dts : ts)(
+                                13,
+                                weight: 500,
+                                color: hintColor,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                fader(eqBands.last),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          // Unten: Balance über die volle Breite.
+          _balanceControl(a, def(OutIdx.balance), balanceHeight),
+        ],
+      ),
+    );
+  }
+
   Widget _balanceControl(int address, ParamDef def, double height) {
     final raw = c.valueOr(address, def.index, def.def);
+    if (hostHasInterface) {
+      return MainViewControlSurface(
+        id: MainViewControl.balance,
+        materialKey: const ValueKey('Balance-tile'),
+        color: Palette.surf,
+        shape: _controlShape,
+        clipBehavior: Clip.antiAlias,
+        child: SizedBox(
+          height: height,
+          child: _HostControlSlider(
+            key: ValueKey((c, address, def.index)),
+            raw: raw,
+            min: def.min,
+            max: def.max,
+            enabled: !c.hostReconnecting,
+            label: tr('Balance'),
+            name: 'Balance',
+            format: formatBalance,
+            onSettings: () => c.set(address, def.index, 0),
+            onReset: () => c.set(address, def.index, 0),
+            onWrite: (raw) => c.set(address, def.index, raw),
+          ),
+        ),
+      );
+    }
     void step(int direction) {
       final current = c.valueOr(address, def.index, def.def);
       c.set(address, def.index, (current + direction).clamp(def.min, def.max));
@@ -1068,6 +1421,20 @@ class _OutputsPageState extends State<OutputsPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.desktopAnalyzer != null) {
+      return ListenableBuilder(
+        listenable: Listenable.merge([c, c.selectedOutputChanges]),
+        builder: (context, _) {
+          if (c.variant == null) return const SizedBox.shrink();
+          final content = _buildDesktopOverview(context);
+          return _DesktopOutputCapture(
+            ctrl: c,
+            analyzer: widget.desktopAnalyzer!,
+            child: content,
+          );
+        },
+      );
+    }
     if (widget.previewTile case final tile?) {
       return ExcludeSemantics(
         child: IgnorePointer(
@@ -1185,7 +1552,11 @@ class _OutputsPageState extends State<OutputsPage> {
     }
 
     // Lock/Link und Bass/Treble gleich breit.
-    final sideWidth = isTablet(context) ? 64.0 : (compact ? 56.0 : 64.0);
+    final sideWidth = hostHasInterface
+        ? 84.0
+        : isTablet(context)
+        ? 64.0
+        : (compact ? 56.0 : 64.0);
     final double? tabletFill = isTablet(context) ? fill : null;
     final v = c.variant!;
     final outs = outputsFor(v);
@@ -1218,7 +1589,9 @@ class _OutputsPageState extends State<OutputsPage> {
     String hint = '';
     Color hintColor = Palette.amber;
     if (autoMute && !muted) {
-      hint = tr('Stumm: Kopfhörer eingesteckt');
+      hint = a == Adi2Addr.line
+          ? tr('Stumm: Kopfhörer eingesteckt')
+          : tr('Stumm mit Line Out');
       hintColor = Palette.red;
     } else if (_holdingUp) {
       hint = tr('Wird langsam lauter …');
@@ -1245,7 +1618,13 @@ class _OutputsPageState extends State<OutputsPage> {
       hintColor = Palette.muted;
     }
 
-    final defs = outputParams(v, phones: o.phones, ess: c.hasEss);
+    final defs = outputParams(
+      v,
+      phones: o.phones,
+      ph34: a == Adi2Addr.ph34,
+      ess: c.hasEss,
+      basicMode: c.reportedBasicMode,
+    );
     ParamDef def(int i) => defs.firstWhere((d) => d.index == i);
     // Phones 1/2 ist bei Pro/2-4 nur mit Dual Phones aktiv (Geräte-Index 8).
     final dualOff = !v.isDac && c.valueOr(Adi2Addr.device, 8, 0) == 0;
@@ -1305,6 +1684,10 @@ class _OutputsPageState extends State<OutputsPage> {
                     return;
                   }
                   if (dualOff && x == Adi2Addr.ph12) {
+                    if (hostHasInterface) {
+                      _phonesSheet();
+                      return;
+                    }
                     ScaffoldMessenger.of(context)
                       ..hideCurrentSnackBar()
                       ..showSnackBar(
@@ -1343,6 +1726,31 @@ class _OutputsPageState extends State<OutputsPage> {
                       (area.maxWidth - 40 - 8 * (keyCount - 1)) / keyCount,
                       (area.maxWidth - 56 - balanceMin) / 2,
                     );
+                    if (hostHasInterface) {
+                      return _hostRingArea(
+                        o,
+                        a,
+                        area,
+                        rowHeight,
+                        topSide,
+                        def,
+                        hint,
+                        hintColor,
+                        VolumeRing(
+                          actualDb: volRaw / 10,
+                          targetDb: target == null ? null : target / 10,
+                          limitDb: limitRaw / 10,
+                          muted: muted || autoMute,
+                          enabled: !locked,
+                          onChanged: (db) => c.setVolume(a, (db * 10).round()),
+                          onCancel: () => c.stopVolumeRamp(a),
+                          levelText: _levelText(v, a, volRaw),
+                        ),
+                        colorPreview,
+                        compact,
+                        growth,
+                      );
+                    }
                     return Stack(
                       key: const ValueKey('output-ring-area'),
                       children: [
@@ -1356,7 +1764,7 @@ class _OutputsPageState extends State<OutputsPage> {
                           child: Row(
                             children: [
                               SizedBox(
-                                width: isTablet(context)
+                                width: isTablet(context) || hostHasInterface
                                     ? 64
                                     : (compact ? 56 : 64),
                                 child: _toneControl(
@@ -1405,7 +1813,7 @@ class _OutputsPageState extends State<OutputsPage> {
                                           enabled: !locked,
                                           onChanged: (db) =>
                                               c.setVolume(a, (db * 10).round()),
-                                          onRelease: () => _onRelease(o),
+                                          onCancel: () => c.stopVolumeRamp(a),
                                           levelText: _levelText(v, a, volRaw),
                                         ),
                                       ),
@@ -1415,7 +1823,7 @@ class _OutputsPageState extends State<OutputsPage> {
                               ),
                               const SizedBox(width: 4),
                               SizedBox(
-                                width: isTablet(context)
+                                width: isTablet(context) || hostHasInterface
                                     ? 64
                                     : (compact ? 56 : 64),
                                 child: _toneControl(
@@ -1463,7 +1871,7 @@ class _OutputsPageState extends State<OutputsPage> {
                             ),
                           ),
                         // DA-Filter oben rechts (Ecke neben dem Bogen ist frei)
-                        if (c.value(a, OutIdx.daFilter) != null)
+                        if (c.outputDaFilterValue(a) != null)
                           Positioned(
                             top: 0,
                             right: 20,
@@ -1474,10 +1882,11 @@ class _OutputsPageState extends State<OutputsPage> {
                               height: rowHeight,
                               caption: tr('DA-Filter'),
                               icon: Icons.filter_alt_outlined,
-                              label: def(OutIdx.daFilter)
-                                  .format(c.valueOr(a, OutIdx.daFilter, 0)),
+                              label: c.formatOutputDaFilter(a),
                               on: false,
-                              onTap: () => _pickChoice(a, def(OutIdx.daFilter)),
+                              onTap: c.outputDaFilterFollowsLine(a)
+                                  ? null
+                                  : () => _pickChoice(a, def(OutIdx.daFilter)),
                             ),
                           ),
                         // Use the ring's upper margin for tablet hints without taking
@@ -1512,7 +1921,11 @@ class _OutputsPageState extends State<OutputsPage> {
               // Zeile unter dem Ring: Lock | Hinweis | Link
               SizedBox(
                 // Smartphone: größere Zeile, die Mitte hat genug Platz.
-                height: isTablet(context) ? 48 : phoneLockRowHeight,
+                height: hostHasInterface
+                    ? 56
+                    : isTablet(context)
+                    ? 48
+                    : phoneLockRowHeight,
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -1523,7 +1936,9 @@ class _OutputsPageState extends State<OutputsPage> {
                           : _SideButton(
                               key: const ValueKey('output-lock'),
                               controlId: MainViewControl.lock,
-                              height: isTablet(context)
+                              height: hostHasInterface
+                                  ? 56
+                                  : isTablet(context)
                                   ? controlHeight
                                   : phoneLockRowHeight,
                               icon: locked ? Icons.lock : Icons.lock_open,
@@ -1543,7 +1958,9 @@ class _OutputsPageState extends State<OutputsPage> {
                       child: _SideButton(
                         key: const ValueKey('output-link'),
                         controlId: MainViewControl.link,
-                        height: isTablet(context)
+                        height: hostHasInterface
+                            ? 56
+                            : isTablet(context)
                             ? controlHeight
                             : phoneLockRowHeight,
                         icon: Icons.link,
@@ -1583,8 +2000,7 @@ class _OutputsPageState extends State<OutputsPage> {
                                 color: Palette.red,
                                 hasMenu: true,
                                 onLongPress: () => _muteSheet(),
-                                onTap: () =>
-                                    c.set(a, OutIdx.mute, muted ? 0 : 1),
+                                onTap: () => _muteHint(c.toggleMute(a)),
                               ),
                             if (c.value(a, OutIdx.dim) != null)
                               _Key(
@@ -1708,11 +2124,18 @@ class _OutputsPageState extends State<OutputsPage> {
                         fill: tabletFill,
                         icon: Icons.input,
                         label: tr('Quelle'),
-                        value: c.value(a, OutIdx.source) == null
-                            ? tr('wie Line')
-                            : def(OutIdx.source)
-                                  .format(c.valueOr(a, OutIdx.source, 0)),
-                        onTap: c.value(a, OutIdx.source) == null
+                        // Keep the compact app tile's source-only caption;
+                        // the shared routing rule still resolves it from Line.
+                        value: c.formatOutputSource(
+                          a == Adi2Addr.ph12 ? Adi2Addr.line : a,
+                        ),
+                        disabledReason:
+                            c.outputSourceFollowsLine(a) && a != Adi2Addr.ph12
+                            ? c.sourceDisabledReason(a, 0)
+                            : null,
+                        onTap:
+                            c.outputSourceFollowsLine(a) ||
+                                c.value(a, OutIdx.source) == null
                             ? null
                             : () => _pickChoice(a, def(OutIdx.source)),
                       ),
@@ -1790,6 +2213,307 @@ class _OutputsPageState extends State<OutputsPage> {
   }
 }
 
+/// Uses the existing slider pattern: local drag value, a coalescing timer and
+/// an unconditional final write. EQ writes still pass through setEq's ramp.
+class _HostControlSlider extends StatefulWidget {
+  const _HostControlSlider({
+    super.key,
+    required this.raw,
+    required this.min,
+    required this.max,
+    required this.enabled,
+    required this.label,
+    required this.name,
+    required this.format,
+    required this.onWrite,
+    required this.onSettings,
+    this.onReset,
+    this.vertical = false,
+    this.fullWidth = false,
+    this.desktop = false,
+    this.desktopSelected = false,
+    this.desktopSpacious = false,
+    this.centerFill = false,
+  });
+
+  final int raw, min, max;
+
+  /// Balance: Füllung von der Mitte aus statt von links.
+  final bool centerFill;
+  final bool enabled,
+      vertical,
+      fullWidth,
+      desktop,
+      desktopSelected,
+      desktopSpacious;
+  final String label, name;
+  final String Function(int) format;
+  final ValueChanged<int> onWrite;
+  final VoidCallback onSettings;
+  final VoidCallback? onReset;
+
+  @override
+  State<_HostControlSlider> createState() => _HostControlSliderState();
+}
+
+class _HostControlSliderState extends State<_HostControlSlider> {
+  void _desktopRefresh(VoidCallback action) => setState(action);
+  int? _drag;
+  Timer? _sendTimer;
+  bool _wheelEdit = false;
+
+  void _change(double value, {bool wheel = false}) {
+    if (!widget.enabled) return;
+    _wheelEdit = wheel;
+    setState(() => _drag = value.round().clamp(widget.min, widget.max));
+    // Do not restart this timer: continuous dragging must send updates too.
+    _sendTimer ??= Timer(const Duration(milliseconds: 60), () {
+      _sendTimer = null;
+      final value = _drag;
+      if (mounted && widget.enabled && value != null) widget.onWrite(value);
+      if (mounted && _wheelEdit) setState(() => _drag = null);
+    });
+  }
+
+  void _wheelStep(int direction) {
+    final current = _drag ?? widget.raw;
+    final next = (current + direction).clamp(widget.min, widget.max);
+    if (next != current) _change(next.toDouble(), wheel: true);
+  }
+
+  void _end(double value) {
+    if (_drag == null) return;
+    _sendTimer?.cancel();
+    _sendTimer = null;
+    if (widget.enabled) {
+      widget.onWrite(value.round().clamp(widget.min, widget.max));
+    }
+    if (mounted) setState(() => _drag = null);
+  }
+
+  void _reset() {
+    _sendTimer?.cancel();
+    _sendTimer = null;
+    setState(() => _drag = null);
+    if (widget.enabled) widget.onReset?.call();
+  }
+
+  @override
+  void didUpdateWidget(_HostControlSlider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.enabled) {
+      _sendTimer?.cancel();
+      _sendTimer = null;
+      _drag = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _sendTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.desktop) return _desktopBuild(context);
+    final value = (_drag ?? widget.raw).clamp(widget.min, widget.max);
+    final label = InkWell(
+      key: ValueKey('${widget.name}-settings'),
+      onTap: widget.onReset == null ? widget.onSettings : _reset,
+      onLongPress: widget.onReset == null ? widget.onSettings : _reset,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 3),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(widget.label, style: buttonLabelStyle(context)),
+              MeterValueField(
+                samples: [
+                  widget.format(widget.min),
+                  widget.format(widget.max),
+                  widget.format(0),
+                ],
+                child: Text(
+                  widget.format(value),
+                  key: ValueKey('${widget.name}-value'),
+                  style: buttonStatusStyle(context, active: widget.enabled),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    final slider = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onSecondaryTap: widget.onReset == null ? null : _reset,
+      onDoubleTap: widget.onReset == null ? null : _reset,
+      onLongPress: widget.onReset == null ? null : _reset,
+      child: SliderTheme(
+        data: SliderTheme.of(context).copyWith(
+          trackHeight: 4,
+          activeTrackColor: Palette.amber,
+          inactiveTrackColor: Palette.line,
+          disabledActiveTrackColor: Palette.line,
+          disabledInactiveTrackColor: Palette.line,
+          thumbColor: Palette.amber,
+          disabledThumbColor: Palette.muted,
+          overlayColor: Palette.amber.withValues(alpha: 0.12),
+          thumbShape: usesDesktopPopups
+              ? const DesktopFaderThumb(selected: true)
+              : RoundSliderThumbShape(
+                  enabledThumbRadius: widget.fullWidth ? 7 : 10,
+                ),
+          overlayShape: RoundSliderOverlayShape(
+            overlayRadius: widget.fullWidth ? 10 : 18,
+          ),
+        ),
+        child: Slider(
+          key: ValueKey('${widget.name}-slider'),
+          min: widget.min.toDouble(),
+          max: widget.max.toDouble(),
+          divisions: widget.max - widget.min,
+          value: value.toDouble(),
+          onChangeStart: widget.enabled
+              ? (raw) => setState(() => _drag = raw.round())
+              : null,
+          onChanged: widget.enabled ? _change : null,
+          onChangeEnd: widget.enabled ? _end : null,
+        ),
+      ),
+    );
+    if (widget.vertical) {
+      return LayoutBuilder(
+        builder: (context, box) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              height: math.min(
+                52 * MediaQuery.textScalerOf(context).scale(1),
+                box.maxHeight * 0.4,
+              ),
+              child: label,
+            ),
+            Expanded(child: RotatedBox(quarterTurns: 3, child: slider)),
+          ],
+        ),
+      );
+    }
+    // Waagerecht (Balance): Titel und Wert mittig über dem Slider, die Spur
+    // symmetrisch zwischen L und R.
+    final side = ts(12, weight: 600, color: Palette.muted);
+    final stacked = Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        InkWell(
+          key: ValueKey('${widget.name}-center'),
+          borderRadius: BorderRadius.circular(8),
+          onTap: widget.onReset == null ? widget.onSettings : _reset,
+          onLongPress: widget.onReset == null ? widget.onSettings : _reset,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              // Wert in eigener Zeile: der Titel springt nicht mit.
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(widget.label, style: buttonLabelStyle(context)),
+                  MeterValueField(
+                    samples: [
+                      widget.format(widget.min),
+                      widget.format(widget.max),
+                      widget.format(0),
+                    ],
+                    child: Text(
+                      widget.format(value),
+                      key: ValueKey('${widget.name}-value'),
+                      style: buttonStatusStyle(context, active: widget.enabled),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        Flexible(
+          child: Row(
+            children: [
+              // L/R nur bei Balance; Bass/Treble waagerecht ohne Enden.
+              SizedBox(
+                width: widget.fullWidth ? 12 : 24,
+                child: widget.onReset == null
+                    ? null
+                    : Text('L', textAlign: TextAlign.center, style: side),
+              ),
+              Expanded(child: slider),
+              SizedBox(
+                width: widget.fullWidth ? 12 : 24,
+                child: widget.onReset == null
+                    ? null
+                    : Text('R', textAlign: TextAlign.center, style: side),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    // Flache Kacheln (Custom Mode ½ Höhe): eine Zeile, Name und Wert links in
+    // fester Breite, damit nichts springt und der Knopf nichts verdeckt.
+    final flat = Row(
+      children: [
+        InkWell(
+          key: ValueKey('${widget.name}-center'),
+          borderRadius: BorderRadius.circular(8),
+          onTap: widget.onReset == null ? widget.onSettings : _reset,
+          onLongPress: widget.onReset == null ? widget.onSettings : _reset,
+          child: SizedBox(
+            width: 84,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 10),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(widget.label, style: buttonLabelStyle(context)),
+                    MeterValueField(
+                      samples: [
+                        widget.format(widget.min),
+                        widget.format(widget.max),
+                        widget.format(0),
+                      ],
+                      child: Text(
+                        widget.format(value),
+                        key: ValueKey('${widget.name}-value'),
+                        style: buttonStatusStyle(
+                          context,
+                          active: widget.enabled,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        Expanded(child: slider),
+        const SizedBox(width: 6),
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, box) =>
+          !widget.fullWidth && box.maxHeight < 72 ? flat : stacked,
+    );
+  }
+}
+
 String _dbu(double v) =>
     '${v < 0 ? '−' : '+'}${v.abs().toStringAsFixed(1).replaceAll('.', ',')} dBu';
 
@@ -1830,6 +2554,7 @@ class OutputSwitch extends StatelessWidget {
               child: GestureDetector(
                 onTap: () => onSelect(o.address),
                 onLongPress: onLongPress,
+                onSecondaryTap: hostHasInterface ? onLongPress : null,
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 150),
                   alignment: Alignment.center,
@@ -1912,6 +2637,40 @@ class _SoftButton extends StatelessWidget {
   }
 
   Widget _material(BuildContext context) {
+    if (hostHasInterface) {
+      // Host: eine mittige, gut lesbare Beschriftung „−0,5 dB“ / „+0,5 dB“.
+      final sign = icon == Icons.remove
+          ? '−'
+          : icon == Icons.add
+          ? '+'
+          : '';
+      return MainViewControlSurface(
+        id: controlId,
+        color: Palette.surf,
+        shape: _controlShape,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Center(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Text(
+                  '$sign$label',
+                  maxLines: 1,
+                  style: ts(
+                    16,
+                    weight: 600,
+                    color: onTap == null ? Palette.muted : Palette.text,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     return MainViewControlSurface(
       id: controlId,
       color: Palette.surf,
@@ -2003,8 +2762,9 @@ class _Key extends StatelessWidget {
         ),
         child: InkWell(
           borderRadius: BorderRadius.circular(10),
-          onTap: onTap,
+          onTap: onTap ?? (hostHasInterface ? onLongPress : null),
           onLongPress: onLongPress,
+          onSecondaryTap: hostHasInterface ? onLongPress : null,
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: isTablet(context) ? 48 : 0),
             child: Stack(
@@ -2086,6 +2846,7 @@ class _Tile extends StatelessWidget {
     required this.value,
     this.onTap,
     this.highlight = false,
+    this.disabledReason,
   });
   final MainViewControl? controlId;
   final IconData icon;
@@ -2093,6 +2854,7 @@ class _Tile extends StatelessWidget {
   final VoidCallback? onTap;
   final bool highlight;
   final bool compact;
+  final String? disabledReason;
 
   /// Tablet/Desktop: stufenlos statt Umschalten (Symbol bleibt oben).
   final double? fill;
@@ -2115,44 +2877,61 @@ class _Tile extends StatelessWidget {
         ],
         FittedBox(
           fit: BoxFit.scaleDown,
-          child: Text(label, maxLines: 1, style: buttonLabelStyle(context)),
+          child: Text(
+            label,
+            maxLines: 1,
+            style: buttonLabelStyle(context).copyWith(
+              decoration: disabledReason != null
+                  ? TextDecoration.lineThrough
+                  : null,
+            ),
+          ),
         ),
         Text(
           value,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: buttonStatusStyle(context, active: highlight),
+          style: buttonStatusStyle(context, active: highlight).copyWith(
+            decoration: disabledReason != null
+                ? TextDecoration.lineThrough
+                : null,
+          ),
         ),
       ],
     );
-    return MainViewControlSurface(
-      id: controlId,
-      color: Palette.surf,
-      shape: _controlShape,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: onTap,
-        child: Container(
-          constraints: isTablet(context) ? BoxConstraints(minHeight: 48) : null,
-          padding: EdgeInsets.symmetric(
-            horizontal: 4,
-            vertical: f != null ? 2 + 6 * f : (compact ? 2 : 8),
-          ),
-          child: Center(
-            child: f == null && compact
-                ? Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        icon,
-                        size: 16,
-                        color: highlight ? Palette.amber : Palette.muted,
-                      ),
-                      const SizedBox(width: 4),
-                      Flexible(child: details),
-                    ],
-                  )
-                : details,
+    return SourceOption(
+      reason: disabledReason,
+      child: MainViewControlSurface(
+        id: controlId,
+        color: disabledReason != null ? Palette.bg : Palette.surf,
+        shape: _controlShape,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Container(
+            constraints: isTablet(context)
+                ? BoxConstraints(minHeight: 48)
+                : null,
+            padding: EdgeInsets.symmetric(
+              horizontal: 4,
+              vertical: f != null ? 2 + 6 * f : (compact ? 2 : 8),
+            ),
+            child: Center(
+              child: f == null && compact
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          icon,
+                          size: 16,
+                          color: highlight ? Palette.amber : Palette.muted,
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(child: details),
+                      ],
+                    )
+                  : details,
+            ),
           ),
         ),
       ),
@@ -2186,7 +2965,7 @@ class OutputSettingsPage extends StatelessWidget {
                           type: MaterialType.transparency,
                           child: Column(
                             children: [
-                              SwitchListTile(
+                              designSwitchListTile(
                                 key: const ValueKey('output-bass-treble'),
                                 title: Text(tr('Bass/Treble')),
                                 value:
@@ -2207,6 +2986,7 @@ class OutputSettingsPage extends StatelessWidget {
                                 phones: out.phones,
                                 ph34: out.address == Adi2Addr.ph34,
                                 ess: ctrl.hasEss,
+                                basicMode: ctrl.reportedBasicMode,
                               ))
                                 if (d.index != OutIdx.volume &&
                                     d.index != OutIdx.loopback)
@@ -2256,7 +3036,7 @@ class _SideButton extends StatelessWidget {
   final String label;
   final String? caption;
   final bool on;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final VoidCallback? onLongPress;
 
   @override
@@ -2268,22 +3048,23 @@ class _SideButton extends StatelessWidget {
     shape: on
         ? _controlShape.copyWith(side: const BorderSide(color: Palette.amber))
         : _controlShape,
-    child: InkWell(
-      borderRadius: BorderRadius.circular(10),
-      onTap: onTap,
-      onLongPress: onLongPress,
-      child: SizedBox(
-        height: height,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          child: caption != null
-              // Nie überlaufen: bei knappem Platz verkleinert sich der Inhalt.
-              ? FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
+    child: Opacity(
+      opacity: onTap == null ? .45 : 1,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        onLongPress: onLongPress,
+        onSecondaryTap: hostHasInterface ? onLongPress : null,
+        child: SizedBox(
+          height: height,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: caption != null && hostHasInterface
+                // Host: flache Zeile „Symbol Bezeichnung Wert“.
+                ? Center(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
@@ -2291,61 +3072,110 @@ class _SideButton extends StatelessWidget {
                             size: 15,
                             color: on ? Palette.amber : Palette.muted,
                           ),
-                          const SizedBox(width: 4),
+                          const SizedBox(width: 6),
                           Text(caption!, style: buttonLabelStyle(context)),
+                          const SizedBox(width: 8),
+                          Text(
+                            label,
+                            style: buttonStatusStyle(context, active: on),
+                          ),
                         ],
                       ),
-                      Text(
-                        label,
-                        style: buttonStatusStyle(context, active: on),
-                      ),
-                    ],
-                  ),
-                )
-              : !isTablet(context)
-              // Smartphone: Symbol über Text, damit der Knopf schmal bleibt
-              // und ±0,5 dB in derselben Zeile Platz hat.
-              ? FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        icon,
-                        size: 16,
-                        color: on ? Palette.amber : Palette.muted,
-                      ),
-                      Text(
-                        label,
-                        maxLines: 1,
-                        style: buttonLabelStyle(context),
-                      ),
-                    ],
-                  ),
-                )
-              : Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      icon,
-                      size: 15,
-                      color: on ? Palette.amber : Palette.muted,
                     ),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
+                  )
+                : caption != null
+                // Nie überlaufen: bei knappem Platz verkleinert sich der Inhalt.
+                ? FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              icon,
+                              size: 15,
+                              color: on ? Palette.amber : Palette.muted,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(caption!, style: buttonLabelStyle(context)),
+                          ],
+                        ),
+                        Text(
+                          label,
+                          style: buttonStatusStyle(context, active: on),
+                        ),
+                      ],
+                    ),
+                  )
+                : !isTablet(context)
+                // Smartphone: Symbol über Text, damit der Knopf schmal bleibt
+                // und ±0,5 dB in derselben Zeile Platz hat.
+                ? FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          icon,
+                          size: 16,
+                          color: on ? Palette.amber : Palette.muted,
+                        ),
+                        Text(
                           label,
                           maxLines: 1,
                           style: buttonLabelStyle(context),
                         ),
-                      ),
+                      ],
                     ),
-                  ],
-                ),
+                  )
+                : Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        icon,
+                        size: 15,
+                        color: on ? Palette.amber : Palette.muted,
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            style: buttonLabelStyle(context),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
         ),
       ),
     ),
   );
 }
+
+/// Text zu einem Mute-Hinweis des Controllers.
+String muteNoteText(MuteNote note) => switch (note) {
+  MuteNote.phonesPlugged => tr(
+    'Line Out ist stumm, weil am Gerät „Line stumm bei“ aktiv ist und ein Kopfhörer steckt.',
+  ),
+  MuteNote.mutedWithLine => tr(
+    'Stumm, weil Line Out stumm ist: Ist „Line stumm bei“ aus, schaltet der ADI-2 DAC alle Ausgänge gemeinsam stumm.',
+  ),
+  MuteNote.mutesAll => tr(
+    'Ist „Line stumm bei“ aus, schaltet der ADI-2 DAC mit Line Out auch Phones und IEM stumm.',
+  ),
+};
+
+/// Hinweis zur Kopplung Line Out / Phones am ADI-2 DAC.
+String linePhonesCoupledText(int address) => address == Adi2Addr.line
+    ? tr(
+        'Gekoppelt mit Phones: Ist „Line stumm bei“ aus, teilen sich Line Out und Phones am ADI-2 DAC Lautstärke und Mute.',
+      )
+    : tr(
+        'Gekoppelt mit Line Out: Ist „Line stumm bei“ aus, teilen sich Line Out und Phones am ADI-2 DAC Lautstärke und Mute.',
+      );

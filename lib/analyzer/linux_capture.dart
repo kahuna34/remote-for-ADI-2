@@ -1,3 +1,5 @@
+import '../device/adi2_name.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -9,15 +11,16 @@ class LinuxAudioSource {
     this.name,
     this.description,
     this.rate,
-    this.properties,
-  );
+    this.properties, [
+    this.channels = 2,
+  ]);
   final String name, description;
   final int rate;
+  final int channels;
   final Map<String, dynamic> properties;
 }
 
-bool _adi(String value) =>
-    RegExp('ADI-2|RME', caseSensitive: false).hasMatch(value);
+bool _adi(String value) => isAdi2Name(value);
 
 /// PulseAudio and pipewire-pulse use the same JSON schema. Never use monitors.
 List<LinuxAudioSource> parsePactlJson(String output) {
@@ -34,9 +37,16 @@ List<LinuxAudioSource> parsePactlJson(String output) {
           row['description'] as String? ?? row['name'] as String,
           _sampleRate('${row['sample_specification'] ?? ''}'),
           Map<String, dynamic>.from(row['properties'] as Map? ?? {}),
+          _sampleChannels('${row['sample_specification'] ?? ''}'),
         ),
   ];
 }
+
+int _sampleChannels(String value) =>
+    int.tryParse(
+      RegExp(r'(\d+)\s*ch', caseSensitive: false).firstMatch(value)?[1] ?? '',
+    ) ??
+    2;
 
 int _sampleRate(String value) =>
     int.tryParse(
@@ -55,13 +65,21 @@ List<LinuxAudioSource> parsePactlShort(String output) => [
           return <LinuxAudioSource>[];
         }
         return [
-          LinuxAudioSource(fields[1], fields[1], _sampleRate(line), const {}),
+          LinuxAudioSource(
+            fields[1],
+            fields[1],
+            _sampleRate(line),
+            const {},
+            _sampleChannels(line),
+          ),
         ];
       })(),
 ];
 
-/// Keeps incomplete stereo frames between arbitrary stdout chunks.
+/// Keeps incomplete interleaved capture frames between arbitrary stdout chunks.
 class LinuxFloat32StereoDecoder {
+  LinuxFloat32StereoDecoder([this.channels = 2]);
+  final int channels;
   Uint8List _tail = Uint8List(0);
   List<double> add(List<int> bytes, {Endian endian = Endian.little}) {
     final data = _tail.isEmpty && bytes is Uint8List
@@ -69,7 +87,7 @@ class LinuxFloat32StereoDecoder {
         : (Uint8List(_tail.length + bytes.length)
             ..setRange(0, _tail.length, _tail)
             ..setRange(_tail.length, _tail.length + bytes.length, bytes));
-    final count = data.length ~/ 8 * 8;
+    final count = data.length ~/ (4 * channels) * (4 * channels);
     final view = ByteData.sublistView(data);
     final samples = Float32List(count ~/ 4);
     for (var i = 0; i < count; i += 4) {
@@ -87,7 +105,10 @@ class LinuxFloat32StereoDecoder {
 /// pw-record versions emit either WAV or AU on stdout. Headers can be split
 /// across reads; WAV may contain additional, padded chunks before its data.
 class LinuxRecordingDecoder {
-  final _pcm = LinuxFloat32StereoDecoder();
+  LinuxRecordingDecoder([this.channels = 2])
+    : _pcm = LinuxFloat32StereoDecoder(channels);
+  final int channels;
+  final LinuxFloat32StereoDecoder _pcm;
   final _header = <int>[];
   bool _ready = false, _wave = false, _format = false;
   int _skip = 0;
@@ -104,8 +125,8 @@ class LinuxRecordingDecoder {
         if (offset < 24 ||
             offset > 1048576 ||
             view.getUint32(12) != 6 ||
-            view.getUint32(20) != 2) {
-          throw const FormatException('Expected Float32 stereo (AU)');
+            view.getUint32(20) != channels) {
+          throw const FormatException('Expected Float32 capture (AU)');
         }
         if (_header.length < offset) return [];
         _endian = Endian.big;
@@ -144,9 +165,9 @@ class LinuxRecordingDecoder {
                 size >= 40 &&
                 view.getUint16(_skip + 32, Endian.little) == 3);
         if (!float ||
-            view.getUint16(_skip + 10, Endian.little) != 2 ||
+            view.getUint16(_skip + 10, Endian.little) != channels ||
             view.getUint16(_skip + 22, Endian.little) != 32) {
-          throw const FormatException('Expected Float32 stereo (WAV)');
+          throw const FormatException('Expected Float32 capture (WAV)');
         }
         _format = true;
       }
@@ -168,11 +189,12 @@ typedef LinuxProcessStarter = Future<Process> Function(
   List<String> args,
 );
 
-/// Stereo ring buffer, bounded to 250 ms. Its clock follows the sample rate,
+/// Interleaved ring buffer, bounded to 250 ms. Its clock follows the sample rate,
 /// with fractional frames carried forward; a late timer never emits a burst.
 class LinuxPcmPacer {
-  LinuxPcmPacer(this.sampleRate)
-    : _buffer = Float32List((sampleRate / 4).ceil() * 2);
+  LinuxPcmPacer(this.sampleRate, [this.channels = 2])
+    : _buffer = Float32List((sampleRate / 4).ceil() * channels);
+  final int channels;
   final int sampleRate;
   final Float32List _buffer;
   int _head = 0, _length = 0;
@@ -180,17 +202,18 @@ class LinuxPcmPacer {
   int droppedSamples = 0;
   int get bufferedSamples => _length;
   void add(List<double> samples) {
-    assert(samples.length.isEven);
-    for (var i = 0; i < samples.length; i += 2) {
+    assert(samples.length % channels == 0);
+    for (var i = 0; i < samples.length; i += channels) {
       if (_length == _buffer.length) {
-        _head = (_head + 2) % _buffer.length;
-        _length -= 2;
-        droppedSamples += 2;
+        _head = (_head + channels) % _buffer.length;
+        _length -= channels;
+        droppedSamples += channels;
       }
       final tail = (_head + _length) % _buffer.length;
-      _buffer[tail] = samples[i];
-      _buffer[tail + 1] = samples[i + 1];
-      _length += 2;
+      for (var ch = 0; ch < channels; ch++) {
+        _buffer[tail + ch] = samples[i + ch];
+      }
+      _length += channels;
     }
   }
 
@@ -200,7 +223,7 @@ class LinuxPcmPacer {
         sampleRate * math.min(elapsed.inMicroseconds / 1e6, .05) + _fraction;
     final frames = due.floor();
     _fraction = due - frames;
-    final count = math.min(frames * 2, _length);
+    final count = math.min(frames * channels, _length);
     final result = List<double>.generate(
       count,
       (i) => _buffer[(_head + i) % _buffer.length],
@@ -215,11 +238,13 @@ class LinuxPcmPacer {
 class LinuxAnalyzerCapture {
   LinuxAnalyzerCapture({
     LinuxProcessRunner? run,
+    this.deviceName,
     this.elapsed,
     this.readDmi,
     LinuxProcessStarter? startProcess,
   }) : _run = run ?? Process.run,
        _startProcess = startProcess ?? Process.start;
+  final String? deviceName;
   final Duration Function()? elapsed;
   final Future<String> Function(String)? readDmi;
   final LinuxProcessRunner _run;
@@ -286,15 +311,26 @@ class LinuxAnalyzerCapture {
     await stop();
     final token = _generation;
     try {
-      final sources = await _devices('sources');
+      final sources = selectLinuxAudioSources(
+        await _devices('sources'),
+        deviceName,
+      );
       if (token != _generation) return;
       if (sources.length != 1) {
-        throw const LinuxCaptureException(
-          'usbUnavailable',
-          'No unique ADI-2/RME capture source found.',
+        throw LinuxCaptureException(
+          sources.isEmpty ? 'usbUnavailable' : 'analyzer_capture_ambiguous',
+          'No unique ADI-2 capture source found.',
         );
       }
       final source = sources.single;
+      if (source.channels != 2 &&
+          source.channels != 6 &&
+          source.channels != 8) {
+        throw const LinuxCaptureException(
+          'captureFailed',
+          'Expected a 2-, 6- or 8-channel ADI-2 source.',
+        );
+      }
       _source = source;
       await _unityGain(source.name);
       final identity = <String, dynamic>{
@@ -311,7 +347,8 @@ class LinuxAnalyzerCapture {
         process = await _startProcess('parec', [
           '--device=${source.name}',
           '--format=float32le',
-          '--channels=2',
+          '--channels=${source.channels}',
+          if (source.channels > 2) ...['--no-remix', '--no-remap'],
           '--rate=${source.rate}',
           '--raw',
           '--latency-msec=10',
@@ -329,9 +366,11 @@ class LinuxAnalyzerCapture {
             '--rate',
             '${source.rate}',
             '--channels',
-            '2',
+            '${source.channels}',
             '--properties',
-            '{"node.dont-reconnect":true,"node.dont-fallback":true}',
+            source.channels > 2
+                ? '{"node.dont-reconnect":true,"node.dont-fallback":true,"stream.dont-remix":true}'
+                : '{"node.dont-reconnect":true,"node.dont-fallback":true}',
             '-',
           ]);
         } on ProcessException catch (error) {
@@ -347,9 +386,9 @@ class LinuxAnalyzerCapture {
         return;
       }
       _capture = process;
-      final raw = LinuxFloat32StereoDecoder();
-      final container = LinuxRecordingDecoder();
-      final pacer = LinuxPcmPacer(source.rate);
+      final raw = LinuxFloat32StereoDecoder(source.channels);
+      final container = LinuxRecordingDecoder(source.channels);
+      final pacer = LinuxPcmPacer(source.rate, source.channels);
       final clock = Stopwatch();
       var previous = Duration.zero;
       Duration? started;
@@ -366,6 +405,7 @@ class LinuxAnalyzerCapture {
         if (samples.isEmpty) return;
         _events.add({
           'pcm': samples,
+          'channels': source.channels,
           'sampleRate': source.rate,
           'device': source.description,
           'calibrationIdentity': identity,
@@ -437,7 +477,10 @@ class LinuxAnalyzerCapture {
     try {
       final sources = await _devices('sources');
       if (!sources.any(
-        (s) => s.name == _source?.name && s.rate == _source?.rate,
+        (s) =>
+            s.name == _source?.name &&
+            s.rate == _source?.rate &&
+            s.channels == _source?.channels,
       )) {
         await _fail(
           'usbUnavailable',
@@ -469,11 +512,7 @@ class LinuxAnalyzerCapture {
       throw StateError('No ADI-2 capture');
     }
     final sinks = (await _devices('sinks'))
-        .where(
-          (s) =>
-              s.name.toLowerCase().contains('adi-2') ||
-              s.description.toLowerCase().contains('adi-2'),
-        )
+        .where((s) => isAdi2Name(s.name) || isAdi2Name(s.description))
         .toList();
     // Bind playback to the same ALSA card as capture when JSON exposes it.
     final card =
@@ -602,4 +641,67 @@ class LinuxAnalyzerCapture {
 class LinuxCaptureException implements Exception {
   const LinuxCaptureException(this.code, this.detail);
   final String code, detail;
+}
+
+/// Serial matches take precedence over a name-only fallback. Unknown serials
+/// must not turn a verified match into an ambiguous list of equal models.
+List<LinuxAudioSource> selectLinuxAudioSources(
+  List<LinuxAudioSource> sources,
+  String? target,
+) {
+  final scores = {
+    for (final s in sources) s: _linuxAudioDeviceScore(s, target),
+  };
+  final best = scores.values.fold(0, math.max);
+  return best == 0
+      ? []
+      : [
+          for (final s in sources)
+            if (scores[s] == best) s,
+        ];
+}
+
+bool matchesLinuxAudioDevice(LinuxAudioSource source, String? target) =>
+    _linuxAudioDeviceScore(source, target) > 0;
+
+int _linuxAudioDeviceScore(LinuxAudioSource source, String? target) {
+  if (target == null) return 1;
+  final serial = RegExp(r'\((\d+)\)').firstMatch(target)?.group(1);
+  final text = '${source.description} ${source.name}';
+  if (serial != null) {
+    final token = RegExp('(?<![0-9])${RegExp.escape(serial)}(?![0-9])');
+    final reported = source.properties['device.serial']?.toString();
+    if (reported != null && reported.isNotEmpty) {
+      return token.hasMatch(reported) ? 2 : 0;
+    }
+    final namedSerial = RegExp(r'\((\d+)\)').firstMatch(text)?.group(1);
+    if (namedSerial != null) return namedSerial == serial ? 2 : 0;
+    // ALSA/udev card and node properties often retain the physical USB serial
+    // when the user-facing PulseAudio/pipewire-pulse description omits it.
+    if ([
+      text,
+      for (final key in [
+        'alsa.card_name',
+        'alsa.long_card_name',
+        'api.alsa.card.name',
+        'api.alsa.card.longname',
+        'device.name',
+        'node.name',
+      ])
+        source.properties[key]?.toString() ?? '',
+    ].any(token.hasMatch)) {
+      return 2;
+    }
+  }
+  String? model(String value) =>
+      RegExp(
+            r'ADI[-_ ]?2(?:/4|_4)?[-_ ]+(?:DAC|Pro)(?:[-_ ]+(?:EX|SE))?',
+            caseSensitive: false,
+          )
+          .firstMatch(value)
+          ?.group(0)
+          ?.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '')
+          .toLowerCase();
+  final wanted = model(target);
+  return wanted != null && wanted == model(text) ? 1 : 0;
 }
