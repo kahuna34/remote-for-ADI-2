@@ -1,10 +1,10 @@
 # Host auf dem Mac installieren
 
-**Version: 1.4.0 (12)**
+**Version: 1.4.1 (13)**
 
 [English](../host-mac.md) · [Zurück zu den Downloads](../../README.de.md#download)
 
-**Datei:** `Remote-for-ADI-2-Host-macOS-1.4.0.zip` aus dem [Downloadbereich](../../README.de.md#download).
+**Datei:** `Remote-for-ADI-2-Host-macOS-1.4.1.zip` aus dem [Downloadbereich](../../README.de.md#download).
 **Voraussetzung:** Mac, an dem der ADI-2 per USB hängt; für WLAN-Steuerung beide Geräte im selben Netzwerk.
 
 Remote for ADI-2 Host bietet eine eigene Oberfläche zur Bedienung des ADI-2 am Computer und ermöglicht die Steuerung per WLAN vom Smartphone, Tablet oder einem anderen Computer. Für die direkte USB-Verbindung zum Smartphone genügt die App.

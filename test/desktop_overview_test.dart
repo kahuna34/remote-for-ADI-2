@@ -1833,6 +1833,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(key('desktop-preset-7'));
       await tester.pumpAndSettle();
+      expect(key('desktop-eq-discard-dialog'), findsOneWidget);
+      expect(ctrl.loadedPresets, isEmpty);
+      await tester.tap(find.widgetWithText(FilledButton, tr('Laden')));
+      await tester.pumpAndSettle();
       expect(ctrl.loadedPresets, [(Adi2Addr.ph34 + 1, 8)]);
       final button = tester.widget<OutlinedButton>(key('desktop-preset-7'));
       expect(button.style!.side!.resolve({})!.color, Palette.amber);

@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 
 import 'desktop/desktop_popup.dart';
+import 'desktop/desktop_eq_preset_guard.dart';
 import '../desktop/host_interface.dart';
 
 import 'package:file_picker/file_picker.dart';
@@ -192,7 +193,16 @@ class _SetupsPageState extends State<SetupsPage> {
     }
   }
 
-  void _loadAppPreset(AppEqPreset preset, {bool apply = false}) {
+  Future<void> _loadAppPreset(AppEqPreset preset, {bool apply = false}) async {
+    final history = widget.desktopEq ? c.eqHistory(_target) : null;
+    if (history != null && (apply || _listen)) {
+      if (history.busy || !await confirmDesktopEqPresetLoad(context, history)) {
+        return;
+      }
+      if (!mounted || c.hostReconnecting || history != c.eqHistory(_target)) {
+        return;
+      }
+    }
     setState(() {
       _enableLibraryBt = preset.left[20] == 1;
       _editor.loadAppPreset(preset);
@@ -217,7 +227,16 @@ class _SetupsPageState extends State<SetupsPage> {
           ? _preset(slot)!.name
           : c.presetName(slot));
 
-  void _selectSlot(int slot) {
+  Future<void> _selectSlot(int slot) async {
+    final history = widget.desktopEq && _listen ? c.eqHistory(_target) : null;
+    if (history != null) {
+      if (history.busy || !await confirmDesktopEqPresetLoad(context, history)) {
+        return;
+      }
+      if (!mounted || c.hostReconnecting || history != c.eqHistory(_target)) {
+        return;
+      }
+    }
     final preset = _preset(slot);
     setState(() {
       _slot = slot;
@@ -375,13 +394,16 @@ class _SetupsPageState extends State<SetupsPage> {
     _items = items;
   }
 
-  Future<void> _saveEditor() async {
+  Future<void> _saveEditor({bool markCurrentSaved = false}) async {
+    final history = markCurrentSaved ? c.eqHistory(_target) : null;
+    final saved = history?.read();
     final name = await _nameDialog(
       tr('In App-Bibliothek speichern'),
       _editor.name.isEmpty ? tr('EQ') : _editor.name,
     );
     if (name == null) return;
     await _saveItems([..._items, _editor.toAppPreset(name: name)]);
+    history?.markSaved(saved);
     if (mounted) setState(() => _editor.name = name);
   }
 

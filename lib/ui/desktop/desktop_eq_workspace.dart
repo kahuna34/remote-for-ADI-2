@@ -33,6 +33,22 @@ extension _DesktopEqWorkspace on _SetupsPageState {
     );
   }
 
+  Future<void> _desktopLoadDevicePreset() async {
+    final target = _target;
+    final select = _slot + 2;
+    final history = c.eqHistory(target);
+    if (history.busy || !await confirmDesktopEqPresetLoad(context, history)) {
+      return;
+    }
+    if (!mounted ||
+        c.hostReconnecting ||
+        target != _target ||
+        history != c.eqHistory(target)) {
+      return;
+    }
+    await _run(() => history.load(() => c.loadEqPreset(target + 1, select)));
+  }
+
   Future<void> _desktopStoreSlot() async {
     final slot = _slot;
     final target = _target;
@@ -50,6 +66,7 @@ extension _DesktopEqWorkspace on _SetupsPageState {
       name,
       c.valueOr(target, target == Adi2Addr.input ? 8 : OutIdx.dualEq, 0) != 0,
     );
+    c.eqHistory(target).markSaved();
   }
 
   String _desktopSlotName(int slot) {
@@ -117,7 +134,7 @@ extension _DesktopEqWorkspace on _SetupsPageState {
         AppSettings.instance.eqFavorites.contains(
           _desktopFavoriteKey(selectedPreset),
         );
-    return DesktopPageFrame(
+    final page = DesktopPageFrame(
       key: const ValueKey('desktop-eq-page'),
       title: tr('EQ & Presets'),
       compactHeader: true,
@@ -293,9 +310,7 @@ extension _DesktopEqWorkspace on _SetupsPageState {
                         if (tab == 'device') ...[
                           TextButton(
                             key: const ValueKey('desktop-device-preset-load'),
-                            onPressed: () => _run(
-                              () => c.loadEqPreset(_target + 1, _slot + 2),
-                            ),
+                            onPressed: _desktopLoadDevicePreset,
                             child: Text(tr('Laden')),
                           ),
                           TextButton(
@@ -379,7 +394,7 @@ extension _DesktopEqWorkspace on _SetupsPageState {
                           key: const ValueKey('desktop-eq-save-personal'),
                           onPressed: () => _run(() async {
                             _desktopCapture();
-                            await _saveEditor();
+                            await _saveEditor(markCurrentSaved: true);
                           }),
                           child: Text(tr('In App speichern')),
                         ),
@@ -407,6 +422,11 @@ extension _DesktopEqWorkspace on _SetupsPageState {
           ],
         ),
       ),
+    );
+    return Focus(
+      onKeyEvent: (_, event) =>
+          handleDesktopEqHistoryKey(c.eqHistory(_target), event),
+      child: page,
     );
   }
 

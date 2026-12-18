@@ -1,6 +1,13 @@
 @main
 enum WindowPresenceTest {
   static func main() {
+    precondition(hostProcessOwnsTray(["host"]))
+    precondition(hostProcessOwnsTray(["host", "--autostart"]))
+    for kind in ["device", "eq", "analyzer", "player"] {
+      precondition(!hostProcessOwnsTray([
+        "host", "--window=\(kind)", "--device=second", "--window-id=child"
+      ]))
+    }
     var host = HostWindowPresence<String>()
     precondition(!host.regular && host.lastPresented == nil)
     for kind in ["main", "device", "start", "eq", "analyzer", "player"] {

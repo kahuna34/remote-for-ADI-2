@@ -1,12 +1,12 @@
 # Install the app on iPhone with Xcode
 
-**Version: 1.4.0 (12)**
+**Version: 1.4.1 (13)**
 
 [Deutsch](de/iphone-xcode.md) · [Back to downloads](../../README.md#iphone)
 
 For Mac users with Xcode: a script builds the app on your Mac and installs it on the connected iPhone. No AltStore needed.
 
-**File:** `Remote-for-ADI-2-iPhone-Xcode-1.4.0.zip` from the [iPhone download section](../../README.md#iphone).
+**File:** `Remote-for-ADI-2-iPhone-Xcode-1.4.1.zip` from the [iPhone download section](../../README.md#iphone).
 **Requires:** Mac with Xcode (free in the App Store) and about 5 GB free space, an Apple ID (a free one is enough), iPhone with iOS 15 or later and a USB cable. The first run takes about 15–30 minutes, later runs a few minutes.
 
 ## One-time setup

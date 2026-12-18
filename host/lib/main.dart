@@ -52,6 +52,7 @@ import 'host_startup.dart';
 import 'host_info.dart';
 
 import 'host_menu.dart';
+import 'host_tray.dart';
 import 'host_update.dart';
 
 import 'package:adi2_remote/update/app_updates.dart';
@@ -137,6 +138,13 @@ Future<void> main(List<String> arguments) async {
           return switched
               ? {...fleet.local!.forDevice(target).toJson(), 'local': true}
               : null;
+        }
+        if (kind == AuxiliaryWindow.device &&
+            request['method'] == 'pairClient') {
+          await _windowReady.future;
+          HostLog.write(trf('Menü: {key}', {'key': 'pair (device window)'}));
+          await _hostAppKey.currentState!._show(true);
+          return true;
         }
         if (request['method'] == 'credentials') {
           final selection = await _hostSelection.future.timeout(
@@ -420,6 +428,7 @@ class HostApp extends StatefulWidget {
     this.lanAddresses = hostLanAddresses,
     this.tray,
     this.window,
+    this.deviceWindows,
   });
   final HostCredentials? localHost;
   final DesktopHostSelection? desktopSelection;
@@ -427,6 +436,8 @@ class HostApp extends StatefulWidget {
   final Future<List<InternetAddress>> Function() lanAddresses;
   final TrayManager? tray;
   final WindowManager? window;
+  final DesktopAuxiliaryWindows Function(String deviceId, String windowId)?
+  deviceWindows;
   final HostServer server;
   final HostDevices fleet;
   final DesktopMidi midi;
@@ -437,7 +448,7 @@ class HostApp extends StatefulWidget {
 }
 
 class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
-  TrayManager get _tray => widget.tray ?? trayManager;
+  late final _tray = HostTray(legacy: widget.tray);
   WindowManager get _window => widget.window ?? windowManager;
   late DesktopAuxiliaryWindows? _desktopWindows =
       hostHasInterface && widget.localHost != null
@@ -469,10 +480,9 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
         return 'main';
       }
       final window = hostDeviceId('device-window:${_nextDeviceWindow++}');
-      final windows = DesktopAuxiliaryWindows(
-        deviceId: device,
-        windowId: window,
-      );
+      final windows =
+          widget.deviceWindows?.call(device, window) ??
+          DesktopAuxiliaryWindows(deviceId: device, windowId: window);
       _deviceWindows[window] = windows;
       windows.addListener(() {
         if (!windows.isOpen(AuxiliaryWindow.device)) {
@@ -535,14 +545,20 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
   }
 
   bool _choosingDevice = false, _choosingBusy = false;
+  int _managementRequest = 0;
   Future<void> _openDevice(String id) async {
+    final request = _managementRequest;
     await widget.fleet.startup?.choose(id);
     await widget.fleet.activateDevice(id);
     final selection = widget.desktopSelection;
     if (_choosingDevice && selection != null && !selection.isLocal) {
       await selection.select(selection.local);
     }
+    if (!mounted || request != _managementRequest) return;
     await _deviceRoutes.open(id);
+    // A pairing action made while the child handshake was pending wins over
+    // the old request to hide the chooser/main window.
+    if (!mounted || request != _managementRequest) return;
     if (_mainDeviceId == id) return;
     if (_choosingDevice || (_management && _windowVisible)) {
       await _hideWindow();
@@ -601,8 +617,9 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
 
   Future<void> _presentSurface({bool chooser = false}) async {
     if (!hostHasInterface || !mounted) return;
+    final request = _managementRequest;
     if (_surfaceCreated) await AppSettings.instance.load(reload: true);
-    if (!mounted) return;
+    if (!mounted || request != _managementRequest) return;
     if (!chooser && widget.desktopSelection?.isLocal == true) {
       _mainDeviceId ??= widget.fleet.primaryId;
       if (_mainDeviceId != null) {
@@ -611,7 +628,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
         );
       }
     }
-    if (!mounted) return;
+    if (!mounted || request != _managementRequest) return;
     final wasChooser = _choosingDevice;
     setState(() {
       _choosingDevice = chooser;
@@ -633,6 +650,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
       await _window.setMinimumSize(const Size(640, 560));
       if (wasChooser) {
         final prefs = await _preferences();
+        if (!mounted || request != _managementRequest) return;
         List? bounds;
         try {
           bounds = jsonDecode(prefs.getString(_geometryKey) ?? 'null') as List?;
@@ -655,8 +673,10 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
           await _window.center();
         }
       }
+      if (!mounted || request != _managementRequest) return;
       await _updateDeviceTitle();
     }
+    if (!mounted || request != _managementRequest) return;
     await _window.setSkipTaskbar(false);
     if (await _window.isMinimized()) await _window.restore();
     await _window.show();
@@ -1135,35 +1155,57 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
   }
 
   Future<void> _show(bool pairing) async {
-    if (pairing) _issuePairing();
-    setState(() {
-      _pairing = pairing;
-      _management = true;
-      _windowVisible = true;
-    });
-    _countdown?.cancel();
-    _countdown = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
+    if (!mounted || _exiting) {
+      HostLog.write(
+        trf('Kopplungsfenster: fehlgeschlagen ({grund})', {
+          'grund': _exiting ? 'exiting' : 'unmounted',
+        }),
+      );
+      return;
+    }
+    var phase = 'pairing';
     try {
+      _managementRequest++;
+      if (pairing) _issuePairing();
+      setState(() {
+        _pairing = pairing;
+        _management = true;
+        _windowVisible = true;
+      });
+      _countdown?.cancel();
+      _countdown = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+      phase = 'title';
       await _window.setTitle(
         pairing ? tr('Client koppeln…') : tr('Gekoppelte Geräte…'),
       );
       // Management also needs usable bounds before a device window exists.
       if (_choosingDevice) {
+        phase = 'bounds';
         await _window.setMinimumSize(const Size(640, 560));
         await _window.setSize(const Size(900, 800));
         await _window.center();
       }
+      phase = 'taskbar';
       await _window.setSkipTaskbar(false);
+      phase = 'restore';
       if (await _window.isMinimized()) await _window.restore();
+      phase = 'show';
       await _window.show();
+      phase = 'focus';
       await _window.focus();
+      phase = 'activation';
       await DesktopActivation.present();
+      HostLog.write(tr('Kopplungsfenster: geöffnet'));
     } catch (error) {
-      HostLog.write('Fenster öffnen fehlgeschlagen: $error');
+      HostLog.write(
+        trf('Kopplungsfenster: fehlgeschlagen ({grund})', {
+          'grund': '$phase: ${error.runtimeType}',
+        }),
+      );
     }
-    unawaited(_menu());
+    unawaited(_menu().catchError((Object _) {}));
   }
 
   Future<void> _closeManagement() async {
@@ -1233,6 +1275,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
 
   @override
   void onTrayMenuItemClick(MenuItem item) async {
+    HostLog.write(trf('Menü: {key}', {'key': item.key ?? '-'}));
     if (item.key?.startsWith('midi:') == true) {
       await _selectMidiDevice(item.key!.substring(5));
       return;

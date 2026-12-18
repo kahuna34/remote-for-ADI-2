@@ -1,6 +1,6 @@
 # Remote for ADI-2 — Benutzerhandbuch
 
-Version **1.4.0 (12)** · [Projektübersicht](README.de.md) · [English](USER_GUIDE.md)
+Version **1.4.1 (13)** · [Projektübersicht](README.de.md) · [English](USER_GUIDE.md)
 
 Dieses Handbuch beschreibt die aktuelle App. Die verfügbaren Regler hängen vom gewählten Modell und den vom Gerät gemeldeten Werten ab. Die Screenshots zeigen Android-Geräte mit englischer Oberfläche. Getestet ist die App mit allen unterstützten ADI-2-Modellen auf Android-Smartphone und Android-Tablet sowie mit dem ADI-2 DAC am Mac, auch über den Host. Die Player-Anbindung nutzt auf Android die aktive Mediensitzung, auf dem iPhone Apple Music und über einen Host den Computer-Player.
 
@@ -533,6 +533,8 @@ Hier formen Sie den Frequenzgang eines Ausgangs oder des Analogeingangs und spei
 Band **1–5**, **Bass** oder **Treble** wählen. Punkte im Graphen seitwärts für Frequenz, auf/ab für Gain ziehen. Die Bandregler bieten **Gain**, **Frequenz**, **Q** und die jeweils zulässigen Filtertypen (**Peak**, Shelf, Hochpass oder Tiefpass). **Bass/Treble in Kurve** ändert die gezeichnete Kurve; die Aktivierung der Bass-/Treble-Bearbeitung ist ein eigener Schalter. **Clear** fragt vor dem Zurücksetzen des EQ nach. **Als Preset speichern** schreibt in einen gewählten Geräteslot und überschreibt ihn nach Bestätigung. Nach dem Speichern auf der Live-Seite wählt die App das gespeicherte Preset automatisch für diesen Kanal.
 
 **B/T mit Preset laden** (in der Preset-Auswahl, auf dem Desktop neben den Geräte-Presets bzw. in der Karte **Presets**, mit ⓘ-Erklärung) ist die Geräteeinstellung je Ausgang: Ein übernimmt beim Laden eines Presets auch dessen Bass und Treble, Aus lässt Bass und Treble unverändert.
+
+Auf dem Desktop machen **↶** und **↷** (oder Strg+Z / Strg+Y, am Mac ⌘Z / ⇧⌘Z) EQ-Änderungen rückgängig bzw. wiederholen sie. Ein Klick in ein Wertfeld markiert den ganzen Wert, sodass Sie den neuen Wert direkt eintippen können. Hat der EQ ungespeicherte manuelle Änderungen, fragt die Auswahl eines Presets zuerst, ob sie verworfen werden sollen.
 
 Das Vollbildsymbol im Graphen öffnet den größeren Editor. Mit **EQ-Graph im Querformat automatisch im Vollbild** kann das Drehen des Smartphones bei geöffnetem EQ-Graphen automatisch ins Vollbild wechseln. Änderungen auf der Live-EQ-Seite werden ans Gerät gesendet; das Speichern eines Presets ist eine eigene Aktion.
 

@@ -17,9 +17,16 @@ class AppDelegate: FlutterAppDelegate {
   private func present(_ window: NSWindow) {
     presence.present(ObjectIdentifier(window))
     updateActivationPolicy()
+    // A tray action must reach the current Space even if a device child was
+    // left visible while this process's main window was hidden.
+    let behavior = window.collectionBehavior
+    window.collectionBehavior = behavior.subtracting(.canJoinAllSpaces)
+      .union(.moveToActiveSpace)
     if window.isMiniaturized { window.deminiaturize(nil) }
+    NSApp.unhide(nil)
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
+    window.collectionBehavior = behavior
   }
 
   private func hide(_ window: NSWindow) {

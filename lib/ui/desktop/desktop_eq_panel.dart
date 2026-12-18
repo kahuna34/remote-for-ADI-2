@@ -30,7 +30,41 @@ extension _DesktopEq on _EqPageState {
     );
   }
 
-  Widget _buildDesktopEq(BuildContext context) {
+  EqHistory get _history => c.eqHistory(widget.channelAddr);
+
+  void _desktopWrite(int address, int index, int raw) =>
+      _history.change(() => c.setEq(address, index, raw));
+
+  Future<void> _desktopLoadPreset(int select) async {
+    final history = _history;
+    final left = _left;
+    if (history.busy || !await confirmDesktopEqPresetLoad(context, history)) {
+      return;
+    }
+    if (!mounted || c.hostReconnecting || history != _history) return;
+    try {
+      await history.load(() => c.loadEqPreset(left, select));
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
+  Widget _buildDesktopEq(BuildContext context) => ListenableBuilder(
+    listenable: _history,
+    builder: (context, _) => Focus(
+      autofocus: true,
+      onKeyEvent: (_, event) => handleDesktopEqHistoryKey(_history, event),
+      child: AbsorbPointer(
+        absorbing: _history.loading,
+        child: _buildDesktopEqPanel(context),
+      ),
+    ),
+  );
+
+  Widget _buildDesktopEqPanel(BuildContext context) {
     final enabled = _v(_left, EqIdx2.enable, 0) != 0;
     final bt = _v(_left, EqIdx2.btEnable, 1) != 0;
     final preset = _v(_left, EqIdx2.presetSelect, 0);
@@ -101,14 +135,53 @@ extension _DesktopEq on _EqPageState {
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
+                            for (final redo in [false, true])
+                              IconButton(
+                                key: ValueKey(
+                                  redo ? 'desktop-eq-redo' : 'desktop-eq-undo',
+                                ),
+                                tooltip: redo
+                                    ? tr('Wiederholen')
+                                    : tr('Rückgängig'),
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 28,
+                                  height: 28,
+                                ),
+                                style: IconButton.styleFrom(
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed:
+                                    (redo ? _history.canRedo : _history.canUndo)
+                                    ? (redo ? _history.redo : _history.undo)
+                                    : null,
+                                icon: Text(
+                                  redo ? '↷' : '↶',
+                                  style: dts(
+                                    18,
+                                    color:
+                                        (redo
+                                            ? _history.canRedo
+                                            : _history.canUndo)
+                                        ? Palette.text
+                                        : Palette.muted,
+                                  ),
+                                ),
+                              ),
                             DesktopToggle(
                               key: const ValueKey('desktop-eq-enable'),
                               label: tr('EQ'),
                               value: enabled,
                               onChanged: c.hostReconnecting
                                   ? null
-                                  : (on) =>
-                                        c.set(_left, EqIdx2.enable, on ? 1 : 0),
+                                  : (on) => _history.change(
+                                      () => c.set(
+                                        _left,
+                                        EqIdx2.enable,
+                                        on ? 1 : 0,
+                                      ),
+                                    ),
                             ),
                             const SizedBox(width: 12),
                             TextButton(
@@ -183,12 +256,14 @@ extension _DesktopEq on _EqPageState {
                               key: const ValueKey('desktop-dual-eq-toggle'),
                               label: tr('Dual EQ'),
                               value: _dual,
-                              onChanged: (on) => c.set(
-                                widget.channelAddr,
-                                widget.channelAddr == Adi2Addr.input
-                                    ? 8
-                                    : OutIdx.dualEq,
-                                on ? 1 : 0,
+                              onChanged: (on) => _history.change(
+                                () => c.set(
+                                  widget.channelAddr,
+                                  widget.channelAddr == Adi2Addr.input
+                                      ? 8
+                                      : OutIdx.dualEq,
+                                  on ? 1 : 0,
+                                ),
                               ),
                             ),
                             const SizedBox(width: 8),
@@ -243,8 +318,9 @@ extension _DesktopEq on _EqPageState {
                               key: const ValueKey('desktop-bt-toggle'),
                               label: tr('B/T'),
                               value: bt,
-                              onChanged: (on) =>
-                                  c.set(_left, EqIdx2.btEnable, on ? 1 : 0),
+                              onChanged: (on) => _history.change(
+                                () => c.set(_left, EqIdx2.btEnable, on ? 1 : 0),
+                              ),
                             ),
                           ],
                         ),
@@ -277,7 +353,9 @@ extension _DesktopEq on _EqPageState {
                       : _openDesktopFullscreen,
                   bandCurves: true,
                   read: c.eqValue,
-                  write: c.setEq,
+                  write: _desktopWrite,
+                  onEditStart: _history.begin,
+                  onEditEnd: _history.end,
                   eqAddr: _eqAddr,
                   btAddr: _left,
                   selected: _band,
@@ -497,9 +575,11 @@ extension _DesktopEq on _EqPageState {
           key: ValueKey('desktop-eq-$i-$key'),
           label: '${tr(band.label)} · ${tr(key)}',
           controls: true,
+          onEditStart: _history.begin,
+          onEditEnd: _history.end,
           read: () => _v(address, index, fallback),
           write: (raw) {
-            if (active && enabled) c.setEq(address, index, raw);
+            if (active && enabled) _desktopWrite(address, index, raw);
           },
           min: min,
           max: max,
@@ -593,7 +673,11 @@ extension _DesktopEq on _EqPageState {
                               child: InkWell(
                                 key: ValueKey('desktop-eq-type-$i-$k'),
                                 onTap: active
-                                    ? () => c.setEq(address, band.typeIdx!, k)
+                                    ? () => _desktopWrite(
+                                        address,
+                                        band.typeIdx!,
+                                        k,
+                                      )
                                     : null,
                                 child: Container(
                                   margin: const EdgeInsets.symmetric(
@@ -700,7 +784,7 @@ extension _DesktopEq on _EqPageState {
       ),
       onPressed: c.hostReconnecting
           ? null
-          : () => unawaited(c.loadEqPreset(_left, slot + 2)),
+          : () => unawaited(_desktopLoadPreset(slot + 2)),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         mainAxisAlignment: MainAxisAlignment.center,
@@ -751,6 +835,8 @@ class _DesktopEqCell extends StatefulWidget {
     this.snap,
     this.controls = false,
     this.fineStep,
+    this.onEditStart,
+    this.onEditEnd,
   });
   final String label;
   final int Function() read;
@@ -764,6 +850,7 @@ class _DesktopEqCell extends StatefulWidget {
   final int Function(double)? snap;
   final bool enabled;
   final bool controls;
+  final VoidCallback? onEditStart, onEditEnd;
   @override
   State<_DesktopEqCell> createState() => _DesktopEqCellState();
 }
@@ -773,9 +860,17 @@ class _DesktopEqCellState extends State<_DesktopEqCell> {
   bool _focused = false;
   double _travel = 0;
   int? _target;
+  VoidCallback? _endEdit;
+
+  void _finishEdit() {
+    _target = null;
+    _endEdit?.call();
+    _endEdit = null;
+  }
 
   @override
   void dispose() {
+    _finishEdit();
     _focus.dispose();
     super.dispose();
   }
@@ -791,8 +886,7 @@ class _DesktopEqCellState extends State<_DesktopEqCell> {
 
   Future<void> _edit() async {
     if (!widget.enabled) return;
-    final form = GlobalKey<FormState>();
-    var text = (widget.read() * widget.scale).toStringAsFixed(
+    final text = (widget.read() * widget.scale).toStringAsFixed(
       widget.scale == 1 ? 0 : 1,
     );
     int? parse(String? value) {
@@ -805,42 +899,10 @@ class _DesktopEqCellState extends State<_DesktopEqCell> {
 
     final raw = await showDesktopDialog<int>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(widget.label),
-        content: Form(
-          key: form,
-          child: TextFormField(
-            initialValue: text,
-            autofocus: true,
-            keyboardType: const TextInputType.numberWithOptions(
-              decimal: true,
-              signed: true,
-            ),
-            onChanged: (value) => text = value,
-            validator: (value) => parse(value) == null
-                ? tr('Wert außerhalb des gültigen Bereichs')
-                : null,
-            onFieldSubmitted: (_) {
-              if (form.currentState!.validate()) {
-                Navigator.pop(ctx, parse(text));
-              }
-            },
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(tr('Abbrechen')),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (form.currentState!.validate()) {
-                Navigator.pop(ctx, parse(text));
-              }
-            },
-            child: Text(tr('Übernehmen')),
-          ),
-        ],
+      builder: (_) => _DesktopEqValueDialog(
+        label: widget.label,
+        initialText: text,
+        parse: parse,
       ),
     );
     if (raw != null && mounted && widget.enabled) widget.write(raw);
@@ -855,7 +917,7 @@ class _DesktopEqCellState extends State<_DesktopEqCell> {
       if (_focus.hasFocus) {
         _focus.unfocus(disposition: UnfocusDisposition.scope);
       }
-      _target = null;
+      _finishEdit();
       _travel = 0;
     }
   }
@@ -912,6 +974,8 @@ class _DesktopEqCellState extends State<_DesktopEqCell> {
             onTap: widget.enabled ? _edit : null,
             onVerticalDragStart: widget.enabled
                 ? (_) {
+                    widget.onEditStart?.call();
+                    _endEdit = widget.onEditEnd;
                     _target = widget.read();
                     _travel = 0;
                   }
@@ -926,10 +990,10 @@ class _DesktopEqCellState extends State<_DesktopEqCell> {
                     }
                   }
                 : null,
-            onVerticalDragEnd: (_) => _target = null,
-            onVerticalDragCancel: () => _target = null,
-            child: Container(
-              alignment: Alignment.center,
+            onVerticalDragEnd: (_) => _finishEdit(),
+            onVerticalDragCancel: _finishEdit,
+            // DecoratedBox keeps the border from insetting the hit targets.
+            child: DecoratedBox(
               decoration: BoxDecoration(
                 color: Palette.surf2.withValues(
                   alpha: widget.enabled ? 0.8 : 0.3,
@@ -952,6 +1016,7 @@ class _DesktopEqCellState extends State<_DesktopEqCell> {
                     ),
                   );
                   return Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       if (widget.controls) _stepButton(-1),
                       Expanded(
@@ -970,7 +1035,7 @@ class _DesktopEqCellState extends State<_DesktopEqCell> {
   );
 
   Widget _stepButton(int direction) => SizedBox(
-    width: 18,
+    width: 28,
     child: ExcludeFocus(
       child: _DesktopEqRepeatButton(
         key: ValueKey('${widget.label}-${direction > 0 ? 'plus' : 'minus'}'),
@@ -987,6 +1052,89 @@ class _DesktopEqCellState extends State<_DesktopEqCell> {
         },
       ),
     ),
+  );
+}
+
+class _DesktopEqValueDialog extends StatefulWidget {
+  const _DesktopEqValueDialog({
+    required this.label,
+    required this.initialText,
+    required this.parse,
+  });
+  final String label, initialText;
+  final int? Function(String?) parse;
+
+  @override
+  State<_DesktopEqValueDialog> createState() => _DesktopEqValueDialogState();
+}
+
+class _DesktopEqValueDialogState extends State<_DesktopEqValueDialog> {
+  final _form = GlobalKey<FormState>();
+  // Flutter treats autofocus as internal focus and skips selectAllOnFocus.
+  // Seed the selection so the first keystroke also replaces an autofocused value.
+  late final _text = TextEditingController.fromValue(
+    TextEditingValue(
+      text: widget.initialText,
+      selection: TextSelection(
+        baseOffset: 0,
+        extentOffset: widget.initialText.length,
+      ),
+    ),
+  );
+
+  void _selectAll() {
+    _text.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _text.text.length,
+    );
+  }
+
+  void _submit() {
+    if (_form.currentState!.validate()) {
+      Navigator.pop(context, widget.parse(_text.text));
+    }
+  }
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.label),
+    content: Form(
+      key: _form,
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.enter): _submit,
+          const SingleActivator(LogicalKeyboardKey.numpadEnter): _submit,
+        },
+        child: TextFormField(
+          controller: _text,
+          autofocus: true,
+          selectAllOnFocus: true,
+          onTap: _selectAll,
+          keyboardType: const TextInputType.numberWithOptions(
+            decimal: true,
+            signed: true,
+          ),
+          textInputAction: TextInputAction.done,
+          validator: (value) => widget.parse(value) == null
+              ? tr('Wert außerhalb des gültigen Bereichs')
+              : null,
+          onFieldSubmitted: (_) => _submit(),
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(tr('Abbrechen')),
+      ),
+      FilledButton(onPressed: _submit, child: Text(tr('Übernehmen'))),
+    ],
   );
 }
 
@@ -1108,7 +1256,13 @@ class _DesktopEqRepeatButtonState extends State<_DesktopEqRepeatButton> {
     },
     child: IconButton(
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 12, minHeight: 12),
+      constraints: const BoxConstraints.expand(),
+      style: IconButton.styleFrom(
+        minimumSize: Size.zero,
+        maximumSize: Size.infinite,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: VisualDensity.standard,
+      ),
       tooltip: widget.direction > 0 ? tr('Erhöhen') : tr('Verringern'),
       onPressed: widget.enabled
           ? () {

@@ -1,6 +1,6 @@
 # Computer control: host and Linux
 
-Version **1.4.0 (12)** · [Deutsch](HOST_PLAN.de.md) · [User guide](USER_GUIDE.md#control-through-a-computer-host)
+Version **1.4.1 (13)** · [Deutsch](HOST_PLAN.de.md) · [User guide](USER_GUIDE.md#control-through-a-computer-host)
 
 **Remote for ADI-2 Host** on Mac and Windows includes device controls on the computer and Wi-Fi control from smartphones, tablets and other computers. **Remote for ADI-2** on Linux combines the same interface and host in one AppImage.
 

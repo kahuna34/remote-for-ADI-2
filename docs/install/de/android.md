@@ -1,10 +1,10 @@
 # App auf Android installieren
 
-**Version: 1.4.0 (12)**
+**Version: 1.4.1 (13)**
 
 [English](../android.md) · [Zurück zu den Downloads](../../README.de.md#download)
 
-**Datei:** `Remote-for-ADI-2-Android-1.4.0.apk` aus dem [Downloadbereich](../../README.de.md#download).
+**Datei:** `Remote-for-ADI-2-Android-1.4.1.apk` aus dem [Downloadbereich](../../README.de.md#download).
 **Voraussetzung:** Android-Smartphone oder -Tablet mit USB-Host-Unterstützung (USB-OTG) oder ein Computer mit [Remote for ADI-2 Host](../../README.de.md#download) für die Steuerung per WLAN.
 
 ## 1. Herunterladen

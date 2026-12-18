@@ -26,6 +26,7 @@ import '../protocol/adi2_status.dart';
 import 'volume_guard.dart';
 import 'volume_options.dart';
 import '../eq/eq_model.dart';
+import '../eq/eq_history.dart';
 import '../app_settings.dart';
 import 'supported_models.dart';
 import 'backup.dart';
@@ -1626,7 +1627,10 @@ class Adi2Controller extends ChangeNotifier {
   }
 
   /// Setzt einen Parameter (optimistisch lokal, dann ans Gerät).
-  void set(int address, int index, int value) {
+  void set(int address, int index, int value) =>
+      _recordEqParameter(address, index, () => _set(address, index, value));
+
+  void _set(int address, int index, int value) {
     if (!_canWriteLoopback(address, index)) return;
     if (hostReconnecting) return;
     if (isParamValueDisabled(address, index, value)) return;
@@ -2046,11 +2050,91 @@ class Adi2Controller extends ChangeNotifier {
   // -------------------------------------------------------------------------
   // EQ: Gain-Anhebung gebremst (10 dB/s), alles andere gebündelt gesendet
 
+  // Activated by the desktop EQ and shared by all its views.
+  final _eqHistories = <(String, int), EqHistory>{};
+  String get _eqHistoryDevice =>
+      '$offline|$hostId|${viaHost ? host.selectedDevice : ''}|${deviceSerial ?? device?.id}|${variant?.name}';
+
+  EqHistory eqHistory(int target) {
+    final key = (_eqHistoryDevice, target);
+    return _eqHistories.putIfAbsent(
+      key,
+      () => EqHistory(
+        read: () => _captureEq(target),
+        restore: (state) => _restoreEq(target, state),
+        initiallyDirty: value(target + 1, EqIdx2.presetSelect) == 1,
+        canWrite: () =>
+            !_disposed &&
+            isConnected &&
+            !hostReconnecting &&
+            key.$1 == _eqHistoryDevice,
+      ),
+    );
+  }
+
+  EqHistory? existingEqHistory(int target) =>
+      _eqHistories[(_eqHistoryDevice, target)];
+
+  Map<int, int> _captureEq(int target) {
+    final dualIndex = target == Adi2Addr.input ? 8 : OutIdx.dualEq;
+    return {
+      if (value(target, dualIndex) case final int dual)
+        target << 8 | dualIndex: dual,
+      for (final address in [
+        target + 1,
+        if (valueOr(target, dualIndex, 0) != 0) target + 2,
+      ])
+        for (var index = 2; index <= (address == target + 1 ? 26 : 19); index++)
+          if (eqValue(address, index) case final int raw)
+            address << 8 | index: raw,
+    };
+  }
+
+  void _restoreEq(int target, Map<int, int> state) {
+    // Cancel superseded ramps on both sides, including the dormant right side.
+    // A queued right write after switching to stereo would also change left.
+    _eqTarget.removeWhere(
+      (key, _) => key >> 8 == target + 1 || key >> 8 == target + 2,
+    );
+    final dualIndex = target == Adi2Addr.input ? 8 : OutIdx.dualEq;
+    final dual = state[target << 8 | dualIndex] ?? 0;
+    if (value(target, dualIndex) != dual) set(target, dualIndex, dual);
+    for (final entry in state.entries) {
+      final address = entry.key >> 8, index = entry.key & 255;
+      if (address == target || (address == target + 2 && dual == 0)) continue;
+      if (eqValue(address, index) == entry.value) continue;
+      if (index == EqIdx2.enable || index == EqIdx2.btEnable) {
+        set(address, index, entry.value);
+      } else {
+        setEq(address, index, entry.value);
+      }
+    }
+  }
+
+  void _recordEqParameter(int address, int index, VoidCallback action) {
+    final target = address - address % 3;
+    final isEq =
+        address >= 0 &&
+        address <= 11 &&
+        (address % 3 != 0
+            ? index >= 2 && index <= (address % 3 == 1 ? 26 : 19)
+            : index == (target == Adi2Addr.input ? 8 : OutIdx.dualEq));
+    final history = isEq ? existingEqHistory(target) : null;
+    if (history == null) {
+      action();
+    } else {
+      history.change(action);
+    }
+  }
+
   static const Set<int> _eqGainIdx = {4, 7, 10, 13, 17, 21, 24};
 
   /// EQ-Parameter setzen. Die Anzeige folgt sofort dem Ziel, gesendet wird
   /// im 50-ms-Takt; Gain-Anhebungen höchstens 0,5 dB pro Takt.
-  void setEq(int address, int index, int raw) {
+  void setEq(int address, int index, int raw) =>
+      _recordEqParameter(address, index, () => _setEq(address, index, raw));
+
+  void _setEq(int address, int index, int raw) {
     if (hostReconnecting) return;
     _eqTarget[address << 8 | index] = raw;
     _lastEqWrite = DateTime.now();
@@ -2084,6 +2168,15 @@ class Adi2Controller extends ChangeNotifier {
   /// EQ eines Kanals auf linear zurücksetzen (Gerätefunktion „Clear“).
   /// Offline: Werkseinstellungen der EQ-Werte eintragen.
   void resetEq(int channelAddr) {
+    final history = existingEqHistory(channelAddr);
+    if (history == null) {
+      _resetEq(channelAddr);
+    } else {
+      history.change(() => _resetEq(channelAddr));
+    }
+  }
+
+  void _resetEq(int channelAddr) {
     if (hostReconnecting) return;
     final v = variant;
     if (v == null) return;
@@ -2134,6 +2227,21 @@ class Adi2Controller extends ChangeNotifier {
   /// Manual-Stand um, statt neu zu laden (am ADI-2 DAC gemessen). Deshalb
   /// dann erst kurz Manual wählen und danach das Preset.
   Future<void> loadEqPreset(int leftAddr, int select) async {
+    if (hostReconnecting) return;
+    final history = existingEqHistory(leftAddr - 1);
+    if (history == null) return _loadEqPreset(leftAddr, select);
+    await history.load(() async {
+      await _loadEqPreset(leftAddr, select);
+      // Record the actual sound after the complete device response.
+      if (!offline && device != null) {
+        if (!await refreshConfirmedValues()) {
+          throw StateError(tr('Nicht verbunden'));
+        }
+      }
+    });
+  }
+
+  Future<void> _loadEqPreset(int leftAddr, int select) async {
     if (hostReconnecting) return;
     if (offline && select >= 2 && select <= 21) {
       final preset = _eqPresets
@@ -2373,6 +2481,7 @@ class Adi2Controller extends ChangeNotifier {
       Future.delayed(const Duration(milliseconds: 500), requestAll);
       notifyListeners();
     });
+    existingEqHistory(leftAddr - 1)?.markSaved();
   }
 
   /// Fertige EQ-Daten (z. B. aus der App-Bibliothek) als Preset [n] (0..19)
@@ -3459,6 +3568,9 @@ class Adi2Controller extends ChangeNotifier {
     _viaHost = false;
     analyzerSelfTestReadbacks.close();
     selectedOutputChanges.dispose();
+    for (final history in _eqHistories.values) {
+      history.dispose();
+    }
     super.dispose();
   }
 }

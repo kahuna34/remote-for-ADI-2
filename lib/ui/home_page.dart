@@ -5,6 +5,7 @@ import 'meter_value_field.dart';
 import 'riaa_section.dart';
 import 'desktop/desktop_sync_data.dart';
 import 'desktop/desktop_popup.dart';
+import 'desktop/desktop_eq_preset_guard.dart';
 import 'desktop/desktop_device_choice.dart';
 import '../desktop/desktop_host_actions.dart';
 import 'desktop/desktop_design_switch.dart';
@@ -474,7 +475,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (c.viaHost && c.host.connected && c.host.needsDeviceSelection) {
           return HostDeviceStartPage(
             host: c.host,
-            desktop: (kIsWeb && browserUsesDesktopInterface) ||
+            desktop:
+                (kIsWeb && browserUsesDesktopInterface) ||
                 (hostHasInterface &&
                     c.embeddedHost &&
                     AppSettings.instance.desktopDesign),

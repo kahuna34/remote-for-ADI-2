@@ -90,6 +90,13 @@ class _DesktopShellState extends State<_DesktopShell> {
         ),
       };
     }
+    content = Focus(
+      onKeyEvent: (_, event) => handleDesktopEqHistoryKey(
+        c.existingEqHistory(c.selectedOutput ?? Adi2Addr.line),
+        event,
+      ),
+      child: content,
+    );
     return Theme(
       data: desktopPopupTheme(context),
       child: Scaffold(

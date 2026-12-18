@@ -2228,6 +2228,8 @@ class _HostControlSlider extends StatefulWidget {
     required this.onWrite,
     required this.onSettings,
     this.onReset,
+    this.onEditStart,
+    this.onEditEnd,
     this.vertical = false,
     this.fullWidth = false,
     this.desktop = false,
@@ -2250,7 +2252,7 @@ class _HostControlSlider extends StatefulWidget {
   final String Function(int) format;
   final ValueChanged<int> onWrite;
   final VoidCallback onSettings;
-  final VoidCallback? onReset;
+  final VoidCallback? onReset, onEditStart, onEditEnd;
 
   @override
   State<_HostControlSlider> createState() => _HostControlSliderState();
@@ -2261,6 +2263,19 @@ class _HostControlSliderState extends State<_HostControlSlider> {
   int? _drag;
   Timer? _sendTimer;
   bool _wheelEdit = false;
+  VoidCallback? _endEdit;
+
+  void _startDesktopEdit(double raw) {
+    widget.onEditStart?.call();
+    _endEdit = widget.onEditEnd;
+    _desktopRefresh(() => _drag = raw.round());
+  }
+
+  void _finishEdit() {
+    final end = _endEdit;
+    _endEdit = null;
+    end?.call();
+  }
 
   void _change(double value, {bool wheel = false}) {
     if (!widget.enabled) return;
@@ -2289,6 +2304,7 @@ class _HostControlSliderState extends State<_HostControlSlider> {
       widget.onWrite(value.round().clamp(widget.min, widget.max));
     }
     if (mounted) setState(() => _drag = null);
+    _finishEdit();
   }
 
   void _reset() {
@@ -2296,6 +2312,7 @@ class _HostControlSliderState extends State<_HostControlSlider> {
     _sendTimer = null;
     setState(() => _drag = null);
     if (widget.enabled) widget.onReset?.call();
+    _finishEdit();
   }
 
   @override
@@ -2305,12 +2322,14 @@ class _HostControlSliderState extends State<_HostControlSlider> {
       _sendTimer?.cancel();
       _sendTimer = null;
       _drag = null;
+      _finishEdit();
     }
   }
 
   @override
   void dispose() {
     _sendTimer?.cancel();
+    _finishEdit();
     super.dispose();
   }
 

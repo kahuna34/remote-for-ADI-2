@@ -2,7 +2,7 @@
 
 [English](../README.md)
 
-Remote for ADI-2 ist eine kostenlose Flutter-App zur direkten Steuerung kompatibler ADI-2-Audiointerfaces per USB-MIDI vom Smartphone, Tablet oder Computer. Sie bietet Ausgangs- und Geräteeinstellungen, einen EQ-Editor, Setups, Backups, ein anpassbares Bedienfeld und einen USB-Audio-Analyzer. Version **1.4.0 (12)**. © 2026 Markus Rass.
+Remote for ADI-2 ist eine kostenlose Flutter-App zur direkten Steuerung kompatibler ADI-2-Audiointerfaces per USB-MIDI vom Smartphone, Tablet oder Computer. Sie bietet Ausgangs- und Geräteeinstellungen, einen EQ-Editor, Setups, Backups, ein anpassbares Bedienfeld und einen USB-Audio-Analyzer. Version **1.4.1 (13)**. © 2026 Markus Rass.
 
 ## Download
 
@@ -10,11 +10,11 @@ Remote for ADI-2 ist eine kostenlose Flutter-App zur direkten Steuerung kompatib
 
 | Was | Datei | Für | Installation |
 | --- | --- | --- | --- |
-| **App** | [Remote-for-ADI-2-Android-1.4.0.apk](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Android-1.4.0.apk) | Android-Smartphone oder -Tablet | [Anleitung](install/de/android.md) |
-| **Host für Mac** | [Remote-for-ADI-2-Host-macOS-1.4.0.zip](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Host-macOS-1.4.0.zip) | Mac, an dem der ADI-2 per USB hängt; mit eigener Oberfläche zur Bedienung am Computer | [Anleitung](install/de/host-mac.md) |
+| **App** | [Remote-for-ADI-2-Android-1.4.1.apk](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.1/Remote-for-ADI-2-Android-1.4.1.apk) | Android-Smartphone oder -Tablet | [Anleitung](install/de/android.md) |
+| **Host für Mac** | [Remote-for-ADI-2-Host-macOS-1.4.1.zip](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.1/Remote-for-ADI-2-Host-macOS-1.4.1.zip) | Mac, an dem der ADI-2 per USB hängt; mit eigener Oberfläche zur Bedienung am Computer | [Anleitung](install/de/host-mac.md) |
 | **Host für Windows** | [Remote-for-ADI-2-Host-Windows-Setup-1.4.0.exe](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Host-Windows-Setup-1.4.0.exe) | Windows-PC (64 Bit), an dem der ADI-2 per USB hängt; mit eigener Oberfläche zur Bedienung am Computer | [Anleitung](install/de/host-windows.md) |
-| **Linux** | [Remote-for-ADI-2-Linux-1.4.0.AppImage](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Linux-1.4.0.AppImage) | Linux-PC (x86_64), z. B. Linux Mint 22 / Ubuntu 24.04 | [Anleitung](install/de/linux.md) |
-| **Linux (.deb)** | [Remote-for-ADI-2-Linux-1.4.0.deb](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Linux-1.4.0.deb) | Linux Mint / Ubuntu; Installation und Start über das Menü | [Anleitung](install/de/linux.md#debian-paket-deb) |
+| **Linux** | [Remote-for-ADI-2-Linux-1.4.1.AppImage](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.1/Remote-for-ADI-2-Linux-1.4.1.AppImage) | Linux-PC (x86_64), z. B. Linux Mint 22 / Ubuntu 24.04 | [Anleitung](install/de/linux.md) |
+| **Linux (.deb)** | [Remote-for-ADI-2-Linux-1.4.1.deb](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.1/Remote-for-ADI-2-Linux-1.4.1.deb) | Linux Mint / Ubuntu; Installation und Start über das Menü | [Anleitung](install/de/linux.md#debian-paket-deb) |
 
 ### iPhone
 
@@ -22,11 +22,11 @@ Die iPhone-App gibt es nicht im App Store. Sie wird mit deiner eigenen Apple-ID 
 
 | Was | Datei | Für | Installation |
 | --- | --- | --- | --- |
-| **App (IPA)** | [Remote-for-ADI-2-iPhone-1.4.0.ipa](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-iPhone-1.4.0.ipa) | iPhone ab iOS 15, über AltStore oder SideStore | [Anleitung](install/de/iphone-altstore.md) |
+| **App (IPA)** | [Remote-for-ADI-2-iPhone-1.4.1.ipa](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.1/Remote-for-ADI-2-iPhone-1.4.1.ipa) | iPhone ab iOS 15, über AltStore oder SideStore | [Anleitung](install/de/iphone-altstore.md) |
 | **AltStore-Quelle** | `https://raw.githubusercontent.com/kahuna34/remote-for-ADI-2/main/apps.json` | In AltStore/SideStore unter Sources hinzufügen; Updates erscheinen dann dort | [Anleitung](install/de/iphone-altstore.md#3-remote-for-adi-2-installieren) |
 | **AltServer** | [altstore.io](https://altstore.io) (offizieller Download) | Mac oder Windows-PC: installiert AltStore und hält die App signiert | [Anleitung](install/de/iphone-altstore.md#1-altserver-auf-dem-computer-installieren) |
-| **Xcode-Paket** | [Remote-for-ADI-2-iPhone-Xcode-1.4.0.zip](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-iPhone-Xcode-1.4.0.zip) | Mac mit Xcode, ohne AltStore | [Anleitung](install/de/iphone-xcode.md) |
-| **Host für Mac / Windows** | [macOS](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Host-macOS-1.4.0.zip) · [Windows](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Host-Windows-Setup-1.4.0.exe) | Steuerung per WLAN; läuft neben AltServer | [Mac](install/de/host-mac.md) · [Windows](install/de/host-windows.md) |
+| **Xcode-Paket** | [Remote-for-ADI-2-iPhone-Xcode-1.4.1.zip](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.1/Remote-for-ADI-2-iPhone-Xcode-1.4.1.zip) | Mac mit Xcode, ohne AltStore | [Anleitung](install/de/iphone-xcode.md) |
+| **Host für Mac / Windows** | [macOS](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.1/Remote-for-ADI-2-Host-macOS-1.4.1.zip) · [Windows](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Host-Windows-Setup-1.4.0.exe) | Steuerung per WLAN; läuft neben AltServer | [Mac](install/de/host-mac.md) · [Windows](install/de/host-windows.md) |
 
 Alle Dateien der aktuellen Version stehen auch auf der [Release-Seite](https://github.com/kahuna34/remote-for-ADI-2/releases/latest). Remote for ADI-2 Host bietet am Mac und unter Windows eine eigene Oberfläche zur direkten Bedienung des ADI-2 am Computer und ermöglicht die Steuerung per WLAN. Unter Linux vereint Remote for ADI-2 beide Funktionen. Ein Computer kann auch den ADI-2 an einem anderen Computer steuern (Host zu Host). Für die direkte USB-Verbindung am Smartphone genügt die App.
 

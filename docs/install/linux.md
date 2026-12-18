@@ -1,10 +1,10 @@
 # Install Remote for ADI-2 on Linux
 
-**Version: 1.4.0 (12)**
+**Version: 1.4.1 (13)**
 
 [Deutsch](de/linux.md) · [Back to downloads](../../README.md#download)
 
-**Files:** `Remote-for-ADI-2-Linux-1.4.0.AppImage` or `Remote-for-ADI-2-Linux-1.4.0.deb` from the [download section](../../README.md#download).
+**Files:** `Remote-for-ADI-2-Linux-1.4.1.AppImage` or `Remote-for-ADI-2-Linux-1.4.1.deb` from the [download section](../../README.md#download).
 **Requires:** Linux PC (x86_64), e.g. Linux Mint 22 / Ubuntu 24.04, and an ADI-2 connected by USB. For Wi-Fi control, both devices must be on the same network.
 
 Remote for ADI-2 combines the desktop interface and host in one program.
@@ -14,7 +14,7 @@ Remote for ADI-2 combines the desktop interface and host in one program.
 Download the Debian package and install it from the download folder:
 
 ```sh
-sudo apt install ./Remote-for-ADI-2-Linux-1.4.0.deb
+sudo apt install ./Remote-for-ADI-2-Linux-1.4.1.deb
 ```
 
 Then start **Remote for ADI-2** from the menu. Alternatively, use the AppImage as described below.
@@ -25,7 +25,7 @@ Then start **Remote for ADI-2** from the menu. Alternatively, use the AppImage a
 2. In the file’s **Properties → Permissions**, allow executing it as a program. Alternatively, open a terminal in the download folder and run:
 
    ```sh
-   chmod +x Remote-for-ADI-2-Linux-1.4.0.AppImage
+   chmod +x Remote-for-ADI-2-Linux-1.4.1.AppImage
    ```
 
 3. Double-click the AppImage. The interface opens and an icon appears in the tray.

@@ -525,6 +525,8 @@ extension _DesktopChannels on _OutputsPageState {
                                     desktopSelected: a == selected,
                                     desktopSpacious: widget.desktopOutputsOnly,
                                     onSettings: () => _toneSheet(o, eqBands[i]),
+                                    onEditStart: c.eqHistory(a).begin,
+                                    onEditEnd: c.eqHistory(a).end,
                                     onWrite: (value) {
                                       if (!c.hostReconnecting &&
                                           c.valueOr(
@@ -1789,9 +1791,7 @@ extension _DesktopSliderPresentation on _HostControlSliderState {
             max: widget.max.toDouble(),
             divisions: widget.max - widget.min,
             value: value.toDouble(),
-            onChangeStart: widget.enabled
-                ? (raw) => _desktopRefresh(() => _drag = raw.round())
-                : null,
+            onChangeStart: widget.enabled ? _startDesktopEdit : null,
             onChanged: widget.enabled ? _change : null,
             onChangeEnd: widget.enabled ? _end : null,
           ),

@@ -161,9 +161,11 @@ void main() {
       addTearDown(np.dispose);
       await tester.binding.setSurfaceSize(Size(width, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(MaterialApp(
-        home: HomePage(ctrl: controller, np: np),
-      ));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomePage(ctrl: controller, np: np),
+        ),
+      );
       await tester.pump();
       expect(find.byType(HostDeviceStartPage), findsOneWidget);
       expect(controller.error, isNull);

@@ -1,6 +1,6 @@
 # Remote for ADI-2 — User guide
 
-Version **1.4.0 (12)** · [Project overview](../README.md) · [Deutsch](BENUTZERHANDBUCH.md)
+Version **1.4.1 (13)** · [Project overview](../README.md) · [Deutsch](BENUTZERHANDBUCH.md)
 
 This guide describes the current app. Controls depend on the selected model and values reported by the device. Screenshots show Android devices and the English interface. The app has been tested with all supported ADI-2 models on an Android smartphone and an Android tablet, and with the ADI-2 DAC on a Mac, also through the host. Player integration uses the active media session on Android, Apple Music on iPhone and the computer player through a host.
 
@@ -533,6 +533,8 @@ Open **EQ** for an output or **Equalizer (input)**. The top selector chooses a d
 Select bands **1–5**, **Bass** or **Treble**. Drag graph points horizontally for frequency and vertically for gain. Use the selected band's controls for **Gain**, **Frequency**, **Q** and the offered filter types (**Peak**, shelf, high-pass or low-pass as applicable). **Include bass/treble in curve** changes the drawn response; the bass/treble processing switch is a separate control. **Clear** asks to reset the EQ. **Save as preset** stores it in a chosen device slot and overwrites that slot after confirmation. After saving on the live page, the app automatically selects the saved preset for this channel.
 
 **Load B/T with preset** (in the preset picker; on the desktop next to the device presets or in the **Presets** card, with an ⓘ explanation) is the per-output device setting: on also applies the preset's Bass and Treble when a preset is loaded, off leaves Bass and Treble unchanged.
+
+On the desktop, **↶** and **↷** (or Ctrl+Z / Ctrl+Y, on the Mac ⌘Z / ⇧⌘Z) undo and redo EQ changes. Clicking a value field selects the whole value, so you can type the new one directly. If the EQ has unsaved manual changes, choosing a preset first asks whether to discard them.
 
 The graph's fullscreen icon opens the larger editor. With **Automatically show EQ graph fullscreen in landscape** enabled, rotating a smartphone with an open EQ graph can enter fullscreen automatically. Changes in the live EQ page are sent to the device; storing a preset is a separate operation.
 

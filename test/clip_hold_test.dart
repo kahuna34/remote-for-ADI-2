@@ -178,7 +178,10 @@ void main() {
         ),
       );
       analyzer.clips.sample('settings-test', [true, true], revision: 1);
-      final fiveSeconds = find.descendant(of: field, matching: find.text('5 s'));
+      final fiveSeconds = find.descendant(
+        of: field,
+        matching: find.text('5 s'),
+      );
       await tester.ensureVisible(fiveSeconds);
       await tester.pumpAndSettle();
       await tester.tap(fiveSeconds);

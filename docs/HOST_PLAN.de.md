@@ -1,6 +1,6 @@
 # Computer-Steuerung: Host und Linux
 
-Version **1.4.0 (12)** · [English](HOST_PLAN.md) · [Benutzerhandbuch](BENUTZERHANDBUCH.md#steuerung-über-einen-computer-host)
+Version **1.4.1 (13)** · [English](HOST_PLAN.md) · [Benutzerhandbuch](BENUTZERHANDBUCH.md#steuerung-über-einen-computer-host)
 
 **Remote for ADI-2 Host** auf Mac und Windows bietet Gerätesteuerung am Computer sowie WLAN-Steuerung von Smartphones, Tablets und anderen Computern. **Remote for ADI-2** unter Linux vereint dieselbe Oberfläche und den Host in einem AppImage.
 

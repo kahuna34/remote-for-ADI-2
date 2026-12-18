@@ -16,6 +16,8 @@ import '../l10n/l10n.dart';
 import '../device/adi2_controller.dart';
 import '../eq/eq_math.dart';
 import '../eq/eq_model.dart';
+import '../eq/eq_history.dart';
+import 'desktop/desktop_eq_preset_guard.dart';
 import '../eq/eq_plot_scale.dart';
 import '../protocol/adi2_params.dart';
 import '../protocol/adi2_codec.dart';
@@ -262,7 +264,13 @@ class _EqPageState extends State<EqPage> {
         ],
       ),
     );
-    if (ok == true) c.resetEq(widget.channelAddr);
+    if (ok == true) {
+      if (widget.desktop) {
+        _history.change(() => c.resetEq(widget.channelAddr));
+      } else {
+        c.resetEq(widget.channelAddr);
+      }
+    }
   }
 
   String _presetLabel(int sel) => switch (sel) {
@@ -481,6 +489,7 @@ class _EqPageState extends State<EqPage> {
     final wasOffline = c.offline;
     try {
       await c.storeEqPreset(_left, _rightAddr, slot, name, _dual);
+      if (widget.desktop) _history.markSaved();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -1068,6 +1077,8 @@ class EqPlot extends StatefulWidget {
     required this.enabled,
     required this.onSelect,
     this.includeBassTreble,
+    this.onEditStart,
+    this.onEditEnd,
     this.height,
     this.bandCurves = false,
     this.fullscreen = false,
@@ -1075,6 +1086,7 @@ class EqPlot extends StatefulWidget {
     this.glide = const Duration(milliseconds: 120),
   });
   final bool? includeBassTreble;
+  final VoidCallback? onEditStart, onEditEnd;
   final double? height;
   final bool bandCurves;
 
@@ -1114,6 +1126,13 @@ class _EqPlotState extends State<EqPlot>
   Offset? _lastTapPos;
   Offset _dragStart = Offset.zero;
   bool _dragging = false;
+  VoidCallback? _endHistoryEdit;
+
+  void _finishHistoryEdit() {
+    _endHistoryEdit?.call();
+    _endHistoryEdit = null;
+  }
+
   bool _resetDialog = false;
 
   Future<void> _confirmGainReset(int i) async {
@@ -1258,6 +1277,7 @@ class _EqPlotState extends State<EqPlot>
 
   @override
   void dispose() {
+    _finishHistoryEdit();
     _glider.dispose();
     if (!widget.fullscreen) {
       WidgetsBinding.instance.removeObserver(this);
@@ -1488,6 +1508,8 @@ class _EqPlotState extends State<EqPlot>
                     if (!_dragging) {
                       if ((d.localPosition - _dragStart).distance < 8) return;
                       _dragging = true;
+                      widget.onEditStart?.call();
+                      _endHistoryEdit = widget.onEditEnd;
                     }
                     _lastTap = null;
                     _lastTapBand = null;
@@ -1495,8 +1517,14 @@ class _EqPlotState extends State<EqPlot>
                     final i = _drag;
                     if (i != null) _dragTo(i, d.localPosition + _grab, size);
                   }
-                  ..onEnd = ((_) => setState(() => _drag = null))
-                  ..onCancel = (() => setState(() => _drag = null)),
+                  ..onEnd = ((_) {
+                    _finishHistoryEdit();
+                    setState(() => _drag = null);
+                  })
+                  ..onCancel = (() {
+                    _finishHistoryEdit();
+                    setState(() => _drag = null);
+                  }),
               ),
             },
             child: Container(

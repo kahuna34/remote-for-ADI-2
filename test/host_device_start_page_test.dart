@@ -33,15 +33,21 @@ void main() {
           ..devices = const [
             HostDevice(id: 'dac', label: 'ADI-2 DAC ...02'),
             HostDevice(id: 'pro', label: 'ADI-2/4 Pro SE ...01'),
-            HostDevice(id: 'absent', label: 'ADI-2 Pro ...03', connected: false),
+            HostDevice(
+              id: 'absent',
+              label: 'ADI-2 Pro ...03',
+              connected: false,
+            ),
           ];
         addTearDown(host.dispose);
         await tester.binding.setSurfaceSize(size);
         addTearDown(() => tester.binding.setSurfaceSize(null));
-        await tester.pumpWidget(MaterialApp(
-          theme: buildTheme(),
-          home: HostDeviceStartPage(host: host, desktop: desktop),
-        ));
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(),
+            home: HostDeviceStartPage(host: host, desktop: desktop),
+          ),
+        );
         expect(find.text(tr('Gerät wählen')), findsOneWidget);
         expect(find.text('ADI-2 DAC ...02'), findsOneWidget);
         expect(find.text('ADI-2/4 Pro SE ...01'), findsOneWidget);

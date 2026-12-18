@@ -333,7 +333,14 @@ class _AuxiliaryAppState extends State<_AuxiliaryApp> with WindowListener {
             listenable: _ctrl.host,
             builder: (context, _) => DesktopHostActions(
               clientCount: 0,
-              onPair: null,
+              // Device windows run in their own process; the host process
+              // owns pairing and opens its window on request.
+              onPair: () => unawaited(
+                DesktopInstance.request(DesktopInstance.runtimeDirectory, {
+                  'window': AuxiliaryWindow.device.name,
+                  'method': 'pairClient',
+                }).catchError((Object _) => null),
+              ),
               devices: [
                 for (final device in _ctrl.host.devices)
                   DesktopHostDevice(

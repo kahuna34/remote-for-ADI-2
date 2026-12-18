@@ -22,6 +22,11 @@ class LinuxAudioSource {
 
 bool _adi(String value) => isAdi2Name(value);
 
+/// Channels actually captured: 2, 6 and 8 keep the USB layout; any other
+/// surround profile (2.1, 4.1, 5.0) is reduced to USB 1/2.
+int linuxCaptureChannels(int sourceChannels) =>
+    const {2, 6, 8}.contains(sourceChannels) ? sourceChannels : 2;
+
 /// PulseAudio and pipewire-pulse use the same JSON schema. Never use monitors.
 List<LinuxAudioSource> parsePactlJson(String output) {
   final rows = jsonDecode(output) as List;
@@ -323,14 +328,16 @@ class LinuxAnalyzerCapture {
         );
       }
       final source = sources.single;
-      if (source.channels != 2 &&
-          source.channels != 6 &&
-          source.channels != 8) {
+      if (source.channels < 2) {
         throw const LinuxCaptureException(
           'captureFailed',
-          'Expected a 2-, 6- or 8-channel ADI-2 source.',
+          'Expected an ADI-2 source with at least 2 channels.',
         );
       }
+      // PipeWire may pick a surround profile with 3 or 5 channels (2.1, 4.1,
+      // 5.0). Then only USB 1/2 is taken, by position and without remixing.
+      final channels = linuxCaptureChannels(source.channels);
+      final frontOnly = channels != source.channels;
       _source = source;
       await _unityGain(source.name);
       final identity = <String, dynamic>{
@@ -347,8 +354,12 @@ class LinuxAnalyzerCapture {
         process = await _startProcess('parec', [
           '--device=${source.name}',
           '--format=float32le',
-          '--channels=${source.channels}',
-          if (source.channels > 2) ...['--no-remix', '--no-remap'],
+          '--channels=$channels',
+          if (frontOnly) ...[
+            '--channel-map=front-left,front-right',
+            '--no-remix',
+          ] else if (channels > 2)
+            ...['--no-remix', '--no-remap'],
           '--rate=${source.rate}',
           '--raw',
           '--latency-msec=10',
@@ -366,9 +377,10 @@ class LinuxAnalyzerCapture {
             '--rate',
             '${source.rate}',
             '--channels',
-            '${source.channels}',
+            '$channels',
+            if (frontOnly) ...['--channel-map', 'FL,FR'],
             '--properties',
-            source.channels > 2
+            channels > 2 || frontOnly
                 ? '{"node.dont-reconnect":true,"node.dont-fallback":true,"stream.dont-remix":true}'
                 : '{"node.dont-reconnect":true,"node.dont-fallback":true}',
             '-',
@@ -386,9 +398,9 @@ class LinuxAnalyzerCapture {
         return;
       }
       _capture = process;
-      final raw = LinuxFloat32StereoDecoder(source.channels);
-      final container = LinuxRecordingDecoder(source.channels);
-      final pacer = LinuxPcmPacer(source.rate, source.channels);
+      final raw = LinuxFloat32StereoDecoder(channels);
+      final container = LinuxRecordingDecoder(channels);
+      final pacer = LinuxPcmPacer(source.rate, channels);
       final clock = Stopwatch();
       var previous = Duration.zero;
       Duration? started;
@@ -405,7 +417,7 @@ class LinuxAnalyzerCapture {
         if (samples.isEmpty) return;
         _events.add({
           'pcm': samples,
-          'channels': source.channels,
+          'channels': channels,
           'sampleRate': source.rate,
           'device': source.description,
           'calibrationIdentity': identity,

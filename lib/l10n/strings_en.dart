@@ -2,6 +2,14 @@
 // Platzhalter wie {n} müssen in beiden Sprachen gleich heißen.
 
 const Map<String, String> stringsEn = {
+  'Rückgängig': 'Undo',
+  'Wiederholen': 'Redo',
+  'Ungespeicherte EQ-Änderungen verwerfen?': 'Discard unsaved EQ changes?',
+
+  'Menü: {key}': 'Menu: {key}',
+  'Kopplungsfenster: geöffnet': 'Pairing window: opened',
+  'Kopplungsfenster: fehlgeschlagen ({grund})':
+      'Pairing window: failed ({grund})',
   'mDNS: {name} angekündigt ({ip})': 'mDNS: {name} announced ({ip})',
   'Getrennt': 'Disconnected',
   'In neuem Fenster öffnen…': 'Open in new window…',

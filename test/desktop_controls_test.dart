@@ -125,9 +125,7 @@ void main() {
     expect(tester.takeException(), isNull);
   }, variant: macOS);
 
-  testWidgets('Compact retains original Material controls', (
-    tester,
-  ) async {
+  testWidgets('Compact retains original Material controls', (tester) async {
     await AppSettings.instance.setDesktopDesign(false);
     await tester.pumpWidget(
       MaterialApp(

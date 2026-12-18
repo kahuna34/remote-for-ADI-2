@@ -2,7 +2,7 @@
 
 [Deutsch](docs/README.de.md)
 
-Remote for ADI-2 is a free Flutter app for controlling compatible ADI-2 audio interfaces directly over USB MIDI from a smartphone, tablet or computer. It provides output and device controls, an EQ editor, setups, backups, a configurable control panel and a USB audio analyzer. Version **1.4.0 (12)**. © 2026 Markus Rass.
+Remote for ADI-2 is a free Flutter app for controlling compatible ADI-2 audio interfaces directly over USB MIDI from a smartphone, tablet or computer. It provides output and device controls, an EQ editor, setups, backups, a configurable control panel and a USB audio analyzer. Version **1.4.1 (13)**. © 2026 Markus Rass.
 
 ## Download
 
@@ -10,11 +10,11 @@ Remote for ADI-2 is a free Flutter app for controlling compatible ADI-2 audio in
 
 | What | File | For | Installation |
 | --- | --- | --- | --- |
-| **App** | [Remote-for-ADI-2-Android-1.4.0.apk](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Android-1.4.0.apk) | Android smartphone or tablet | [Guide](docs/install/android.md) |
-| **Host for Mac** | [Remote-for-ADI-2-Host-macOS-1.4.0.zip](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Host-macOS-1.4.0.zip) | Mac with the ADI-2 connected by USB; includes controls on the computer | [Guide](docs/install/host-mac.md) |
+| **App** | [Remote-for-ADI-2-Android-1.4.1.apk](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.1/Remote-for-ADI-2-Android-1.4.1.apk) | Android smartphone or tablet | [Guide](docs/install/android.md) |
+| **Host for Mac** | [Remote-for-ADI-2-Host-macOS-1.4.1.zip](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.1/Remote-for-ADI-2-Host-macOS-1.4.1.zip) | Mac with the ADI-2 connected by USB; includes controls on the computer | [Guide](docs/install/host-mac.md) |
 | **Host for Windows** | [Remote-for-ADI-2-Host-Windows-Setup-1.4.0.exe](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Host-Windows-Setup-1.4.0.exe) | Windows PC (64-bit) with the ADI-2 connected by USB; includes controls on the computer | [Guide](docs/install/host-windows.md) |
-| **Linux** | [Remote-for-ADI-2-Linux-1.4.0.AppImage](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Linux-1.4.0.AppImage) | Linux PC (x86_64), e.g. Linux Mint 22 / Ubuntu 24.04 | [Guide](docs/install/linux.md) |
-| **Linux (.deb)** | [Remote-for-ADI-2-Linux-1.4.0.deb](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Linux-1.4.0.deb) | Linux Mint / Ubuntu; install and start from the menu | [Guide](docs/install/linux.md#debian-package-deb) |
+| **Linux** | [Remote-for-ADI-2-Linux-1.4.1.AppImage](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.1/Remote-for-ADI-2-Linux-1.4.1.AppImage) | Linux PC (x86_64), e.g. Linux Mint 22 / Ubuntu 24.04 | [Guide](docs/install/linux.md) |
+| **Linux (.deb)** | [Remote-for-ADI-2-Linux-1.4.1.deb](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.1/Remote-for-ADI-2-Linux-1.4.1.deb) | Linux Mint / Ubuntu; install and start from the menu | [Guide](docs/install/linux.md#debian-package-deb) |
 
 ### iPhone
 
@@ -22,11 +22,11 @@ The iPhone app is not in the App Store. It is installed with your own Apple ID t
 
 | What | File | For | Installation |
 | --- | --- | --- | --- |
-| **App (IPA)** | [Remote-for-ADI-2-iPhone-1.4.0.ipa](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-iPhone-1.4.0.ipa) | iPhone with iOS 15 or later, through AltStore or SideStore | [Guide](docs/install/iphone-altstore.md) |
+| **App (IPA)** | [Remote-for-ADI-2-iPhone-1.4.1.ipa](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.1/Remote-for-ADI-2-iPhone-1.4.1.ipa) | iPhone with iOS 15 or later, through AltStore or SideStore | [Guide](docs/install/iphone-altstore.md) |
 | **AltStore source** | `https://raw.githubusercontent.com/kahuna34/remote-for-ADI-2/main/apps.json` | Add in AltStore/SideStore under Sources; updates then appear there | [Guide](docs/install/iphone-altstore.md#3-install-remote-for-adi-2) |
 | **AltServer** | [altstore.io](https://altstore.io) (official download) | Mac or Windows PC: installs AltStore and keeps the app signed | [Guide](docs/install/iphone-altstore.md#1-install-altserver-on-the-computer) |
-| **Xcode package** | [Remote-for-ADI-2-iPhone-Xcode-1.4.0.zip](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-iPhone-Xcode-1.4.0.zip) | Mac with Xcode, no AltStore needed | [Guide](docs/install/iphone-xcode.md) |
-| **Host for Mac / Windows** | [macOS](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Host-macOS-1.4.0.zip) · [Windows](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Host-Windows-Setup-1.4.0.exe) | Control over Wi-Fi; runs next to AltServer | [Mac](docs/install/host-mac.md) · [Windows](docs/install/host-windows.md) |
+| **Xcode package** | [Remote-for-ADI-2-iPhone-Xcode-1.4.1.zip](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.1/Remote-for-ADI-2-iPhone-Xcode-1.4.1.zip) | Mac with Xcode, no AltStore needed | [Guide](docs/install/iphone-xcode.md) |
+| **Host for Mac / Windows** | [macOS](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.1/Remote-for-ADI-2-Host-macOS-1.4.1.zip) · [Windows](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.0/Remote-for-ADI-2-Host-Windows-Setup-1.4.0.exe) | Control over Wi-Fi; runs next to AltServer | [Mac](docs/install/host-mac.md) · [Windows](docs/install/host-windows.md) |
 
 All files of the current version are also on the [releases page](https://github.com/kahuna34/remote-for-ADI-2/releases/latest). Remote for ADI-2 Host includes its own interface for controlling the ADI-2 directly on Mac and Windows and provides Wi-Fi control. On Linux, Remote for ADI-2 combines both functions. A computer can also control the ADI-2 attached to another computer (host to host). For a direct USB connection on a smartphone, the app is enough.
 

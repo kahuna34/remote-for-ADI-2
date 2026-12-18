@@ -8,6 +8,7 @@ import '../eq_page.dart';
 import '../outputs_page.dart';
 import '../theme.dart';
 import 'desktop_popup.dart';
+import 'desktop_eq_preset_guard.dart';
 import 'desktop_widgets.dart';
 
 /// The auxiliary process owns only its host client; device edits still go
@@ -33,7 +34,7 @@ class DesktopEqWindow extends StatelessWidget {
               .where((output) => output.address == controller.selectedOutput)
               .firstOrNull ??
           outputs.last;
-      return LayoutBuilder(
+      final panel = LayoutBuilder(
         builder: (context, box) {
           final scale = math.min(
             1.0,
@@ -99,6 +100,13 @@ class DesktopEqWindow extends StatelessWidget {
             ),
           );
         },
+      );
+      return Focus(
+        onKeyEvent: (_, event) => handleDesktopEqHistoryKey(
+          controller.eqHistory(selected.address),
+          event,
+        ),
+        child: panel,
       );
     },
   );

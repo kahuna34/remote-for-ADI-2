@@ -1,10 +1,13 @@
 // ignore_for_file: deprecated_member_use
 import 'dart:io';
+import 'dart:async';
 
 import 'package:adi2_host/autostart.dart';
 import 'package:adi2_host/desktop_device_start_page.dart';
 import 'package:adi2_host/desktop_midi.dart';
 import 'package:adi2_host/desktop_pairing_card.dart';
+import 'package:adi2_host/auxiliary_windows.dart';
+import 'package:adi2_host/host_log.dart';
 import 'package:adi2_host/host_analyzer.dart';
 import 'package:adi2_host/host_device_startup.dart';
 import 'package:adi2_host/host_devices.dart';
@@ -12,8 +15,10 @@ import 'package:adi2_host/host_preferences.dart';
 import 'package:adi2_host/host_server.dart';
 import 'package:adi2_host/main.dart';
 import 'package:adi2_remote/app_settings.dart';
+import 'package:adi2_remote/desktop/desktop_windows.dart';
 import 'package:adi2_remote/host/host_pairing.dart';
 import 'package:adi2_remote/l10n/l10n.dart';
+import 'package:adi2_remote/main.dart' show Adi2RemoteApp;
 import 'package:bonsoir/bonsoir.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -38,6 +43,9 @@ class _Autostart extends HostAutostart {
 // Keep the full HostApp/navigation in the test, but never touch native windows.
 class _Tray extends Fake implements TrayManager {
   Menu? menu;
+  bool stalled = false;
+  final pendingMenu = Completer<void>();
+  int icons = 0;
   final listeners = <TrayListener>[];
   @override
   void addListener(TrayListener listener) => listeners.add(listener);
@@ -49,11 +57,17 @@ class _Tray extends Fake implements TrayManager {
     bool isTemplate = false,
     TrayIconPosition iconPosition = TrayIconPosition.left,
     int iconSize = 18,
-  }) async {}
+  }) async {
+    icons++;
+  }
+
   @override
   Future<void> setToolTip(String toolTip) async {}
   @override
-  Future<void> setContextMenu(Menu value) async => menu = value;
+  Future<void> setContextMenu(Menu value) async {
+    menu = value;
+    if (stalled) await pendingMenu.future;
+  }
 
   void click(String key) {
     final item = menu!.items!.singleWhere((item) => item.key == key);
@@ -68,6 +82,9 @@ class _Window extends Fake implements WindowManager {
   String? title;
   Size? size, minimumSize;
   bool visible = false;
+  bool minimized = false;
+  bool failShow = false;
+  int shows = 0, focuses = 0, restores = 0;
   @override
   void addListener(WindowListener listener) => observers.add(listener);
   @override
@@ -84,11 +101,26 @@ class _Window extends Fake implements WindowManager {
   @override
   Future<void> setSkipTaskbar(bool skip) async {}
   @override
-  Future<bool> isMinimized() async => false;
+  Future<bool> isMinimized() async => minimized;
   @override
-  Future<void> show({bool inactive = false}) async => visible = true;
+  Future<void> restore() async {
+    minimized = false;
+    restores++;
+  }
+
   @override
-  Future<void> focus() async {}
+  Future<void> hide() async => visible = false;
+  @override
+  Future<void> show({bool inactive = false}) async {
+    if (failShow) throw StateError('Test window failure');
+    visible = true;
+    shows++;
+  }
+
+  @override
+  Future<void> focus() async {
+    focuses++;
+  }
 
   void emitClose() {
     for (final listener in observers.toList()) {
@@ -97,12 +129,26 @@ class _Window extends Fake implements WindowManager {
   }
 }
 
+class _DeviceWindows extends DesktopAuxiliaryWindows {
+  bool opened = false;
+  final ready = Completer<void>();
+  @override
+  Future<void> open(AuxiliaryWindow kind) async {
+    opened = true;
+    await ready.future;
+  }
+
+  @override
+  bool isOpen(AuxiliaryWindow kind) => opened;
+}
+
 void main() {
   for (final count in [1, 2]) {
     testWidgets(
-      'management before device choice: $count devices',
+      'tray management before and after choice: $count devices',
       (tester) async {
         SharedPreferences.setMockInitialValues({
+          'update_check': false,
           '${Platform.operatingSystem}_host.host_update_check': false,
           '${Platform.operatingSystem}_host.autostart_default_applied': true,
         });
@@ -116,7 +162,11 @@ void main() {
         addTearDown(tester.view.reset);
         final messenger = tester.binding.defaultBinaryMessenger;
         const activation = MethodChannel('adi2/host_window');
-        messenger.setMockMethodCallHandler(activation, (_) async => null);
+        final activations = <String>[];
+        messenger.setMockMethodCallHandler(activation, (call) async {
+          activations.add(call.method);
+          return null;
+        });
         addTearDown(() => messenger.setMockMethodCallHandler(activation, null));
         final command = HotplugMidiCommand()
           ..ports = [
@@ -156,6 +206,7 @@ void main() {
         );
         final tray = _Tray();
         final window = _Window();
+        final child = _DeviceWindows();
         // Stop futures created in the widget test while its fake async zone
         // still drains microtasks; addTearDown runs after that zone finishes.
         try {
@@ -168,6 +219,7 @@ void main() {
               autostart: _Autostart(),
               tray: tray,
               window: window,
+              deviceWindows: (_, _) => child,
               lanAddresses: () async => [InternetAddress('192.168.1.23')],
               broadcast: BonsoirBroadcast(
                 service: BonsoirService(
@@ -192,6 +244,10 @@ void main() {
               find.byType(DesktopPairingCard),
             );
             expect(card.showCode, menu == 'pair');
+            expect(
+              find.byKey(const ValueKey('desktop-pairing-card')),
+              findsOneWidget,
+            );
             expect(window.visible, isTrue);
             expect(
               window.title,
@@ -217,6 +273,113 @@ void main() {
               expect(command.sent, isEmpty);
             }
           }
+          // A real, retained device MaterialApp must not cover management or
+          // reuse its Navigator when the tray changes the root Stack.
+          if (count == 1) {
+            tray.click('surface');
+          } else {
+            for (final listener in tray.listeners.toList()) {
+              listener.onTrayMenuItemClick(
+                MenuItem(key: 'midi:${fleet.primaryId}'),
+              );
+            }
+          }
+          await tester.pumpAndSettle();
+          expect(find.byType(Adi2RemoteApp), findsOneWidget);
+          if (count == 2) {
+            // Choose the non-primary device: its window lives in a child.
+            final id = fleet.devices.keys.firstWhere(
+              (id) => id != fleet.primaryId,
+            );
+            for (final listener in tray.listeners.toList()) {
+              listener.onTrayMenuItemClick(MenuItem(key: 'midi:$id'));
+            }
+            await tester.pump();
+            expect(child.opened, isTrue);
+            tray.click('pair');
+            await tester.pumpAndSettle();
+            child.ready.complete();
+            await tester.pumpAndSettle();
+            // Finishing an older child launch must not hide newer management.
+            expect(window.visible, isTrue);
+            expect(
+              find.byKey(const ValueKey('desktop-pairing-card')),
+              findsOneWidget,
+            );
+            expect(startup.selectedDevice, id);
+          }
+          // Repeat each action while visible, hidden, and minimized. The
+          // child stays open and the chooser has already been completed above.
+          for (final state in ['visible', 'hidden', 'minimized']) {
+            for (final key in ['pair', 'devices']) {
+              window.visible = state != 'hidden';
+              window.minimized = state == 'minimized';
+              final shows = window.shows, focuses = window.focuses;
+              final restores = window.restores;
+              final presents = activations.where((c) => c == 'present').length;
+              tray.click(key);
+              await tester.pumpAndSettle();
+              expect(window.visible, isTrue);
+              expect(window.shows, shows + 1);
+              expect(window.focuses, focuses + 1);
+              expect(
+                window.restores,
+                restores + (state == 'minimized' ? 1 : 0),
+              );
+              if (Platform.isMacOS) {
+                expect(
+                  activations.where((c) => c == 'present').length,
+                  presents + 1,
+                );
+              }
+              expect(
+                find.byKey(const ValueKey('desktop-pairing-card')),
+                findsOneWidget,
+              );
+              expect(
+                find.byType(Adi2RemoteApp, skipOffstage: false),
+                findsOneWidget,
+              );
+              expect(
+                tester
+                    .widget<DesktopPairingCard>(find.byType(DesktopPairingCard))
+                    .showCode,
+                key == 'pair',
+              );
+            }
+          }
+          // A stuck menu refresh cannot block a pairing action.
+          tray.stalled = true;
+          tray.click('pair');
+          await tester.pump();
+          tray.click('devices');
+          await tester.pump();
+          expect(window.visible, isTrue);
+          expect(
+            tester
+                .widget<DesktopPairingCard>(find.byType(DesktopPairingCard))
+                .showCode,
+            isFalse,
+          );
+          tray.stalled = false;
+          tray.pendingMenu.complete();
+          await tester.pumpAndSettle();
+          window.failShow = true;
+          tray.click('pair');
+          await tester.pumpAndSettle();
+          final log = HostLog.file!.readAsStringSync();
+          expect(log, contains(trf('Menü: {key}', {'key': 'pair'})));
+          expect(log, contains(trf('Menü: {key}', {'key': 'devices'})));
+          expect(log, contains(tr('Kopplungsfenster: geöffnet')));
+          expect(
+            log,
+            contains(
+              trf('Kopplungsfenster: fehlgeschlagen ({grund})', {
+                'grund': 'show: StateError',
+              }),
+            ),
+          );
+          expect(tray.icons, 1);
         } finally {
           await tester.pumpWidget(const SizedBox.shrink());
           fleet.dispose();
