@@ -1,6 +1,8 @@
 class LinuxAnalyzerCapture {
   LinuxAnalyzerCapture({
     bool Function()? useSystemRate,
+    bool Function()? allowStandby,
+    void Function(bool)? onStandbyChanged,
     this.deviceName,
     this.elapsed,
     this.readDmi,

@@ -11,6 +11,21 @@ import 'package:flutter/services.dart';
 import 'host_log.dart';
 
 final _linuxSystemRates = Expando<bool>();
+final _linuxStandby = Expando<bool>();
+
+extension LinuxHostCaptureStandby on LinuxHostAnalyzerCapture {
+  bool get standbyAllowed => _linuxStandby[this] ?? false;
+  set standbyAllowed(bool enabled) => _linuxStandby[this] = enabled;
+}
+
+/// One short line without device serials, for troubleshooting only.
+String hostLogDetail(String detail) {
+  final line = detail
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .replaceAll(RegExp(r'\d{5,}'), '…')
+      .trim();
+  return line.length > 160 ? '${line.substring(0, 160)}…' : line;
+}
 
 abstract class HostAnalyzerCapture {
   Stream<dynamic> get events;
@@ -19,12 +34,21 @@ abstract class HostAnalyzerCapture {
 }
 
 class LinuxHostAnalyzerCapture implements HostAnalyzerCapture {
-  LinuxHostAnalyzerCapture({String? deviceName}) {
-    _capture = LinuxAnalyzerCapture(
-      deviceName: deviceName,
-      deviceRate: () => fallbackRate,
-      useSystemRate: () => _linuxSystemRates[this] ?? false,
-    );
+  LinuxHostAnalyzerCapture({
+    String? deviceName,
+    LinuxAnalyzerCapture? capture,
+  }) {
+    _capture =
+        capture ??
+        LinuxAnalyzerCapture(
+          deviceName: deviceName,
+          deviceRate: () => fallbackRate,
+          useSystemRate: () => _linuxSystemRates[this] ?? false,
+          allowStandby: () => standbyAllowed,
+          onStandbyChanged: (standby) => HostLog.write(
+            'Analyzer capture: ${standby ? 'standby' : 'resumed'}',
+          ),
+        );
   }
   int? fallbackRate;
   late final LinuxAnalyzerCapture _capture;
@@ -236,6 +260,12 @@ class HostAnalyzer {
     }
   }
 
+  void allowStandby(bool enabled) {
+    if (capture case final LinuxHostAnalyzerCapture linux) {
+      linux.standbyAllowed = enabled;
+    }
+  }
+
   /// Pause demand without dropping clients. The queue only holds capture
   /// barriers, never the rate action that needs those barriers to complete.
   Future<bool> pauseCapture() async {
@@ -416,7 +446,11 @@ class HostAnalyzer {
   void _fail(String status, {String? detail}) {
     if (_recover(status)) return;
     HostLog.write(
-      'Analyzer capture: $status${const ['no_candidates', 'ambiguous_candidates'].contains(detail) ? ' ($detail)' : ''}',
+      'Analyzer capture: $status${const ['no_candidates', 'ambiguous_candidates'].contains(detail)
+          ? ' ($detail)'
+          : capture is LinuxHostAnalyzerCapture && detail != null
+          ? ' (${hostLogDetail(detail)})'
+          : ''}',
     );
     if (capture is LinuxHostAnalyzerCapture &&
         const [

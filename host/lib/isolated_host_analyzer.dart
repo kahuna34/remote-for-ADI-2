@@ -48,6 +48,8 @@ class IsolatedHostAnalyzer extends HostAnalyzer {
             }
           case 'ready':
             final port = m[1] as SendPort;
+            port.send([0, 'standby', _standbyAllowed]);
+            port.send([0, 'systemRate', _systemRate]);
             _ready.complete(port);
             _rateWatch?.cancel();
             if (deviceRate != null) {
@@ -157,6 +159,16 @@ class IsolatedHostAnalyzer extends HostAnalyzer {
     _systemRate = enabled;
     if (!_closed && _spawning != null) {
       unawaited(_command(['systemRate', enabled]).catchError((Object _) {}));
+    }
+  }
+
+  bool _standbyAllowed = false;
+  @override
+  void allowStandby(bool enabled) {
+    if (_standbyAllowed == enabled) return;
+    _standbyAllowed = enabled;
+    if (!_closed && _spawning != null) {
+      unawaited(_command(['standby', enabled]).catchError((Object _) {}));
     }
   }
 
@@ -294,6 +306,8 @@ void _worker(List<Object> arguments) {
               ? Future<void>.value()
               : analyzer.stop(m[8] as int);
           await Future.wait([started, stopped]);
+        case 'standby':
+          analyzer.allowStandby(m[2] as bool);
         case 'systemRate':
           analyzer.useSystemRate(m[2] as bool);
         case 'pause':

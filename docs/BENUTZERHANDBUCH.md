@@ -1,6 +1,6 @@
 # Remote for ADI-2 — Benutzerhandbuch
 
-Version **1.4.2 (14)** · [Projektübersicht](README.de.md) · [English](USER_GUIDE.md)
+Version **1.4.3 (15)** · [Projektübersicht](README.de.md) · [English](USER_GUIDE.md)
 
 Dieses Handbuch beschreibt die aktuelle App. Die verfügbaren Regler hängen vom gewählten Modell und den vom Gerät gemeldeten Werten ab. Die Screenshots zeigen Android-Geräte mit englischer Oberfläche. Getestet ist die App mit allen unterstützten ADI-2-Modellen auf Android-Smartphone und Android-Tablet sowie mit dem ADI-2 DAC am Mac, auch über den Host. Die Player-Anbindung nutzt auf Android die aktive Mediensitzung, auf dem iPhone Apple Music und über einen Host den Computer-Player.
 
@@ -181,6 +181,8 @@ Der Analyzer nimmt das gewählte ADI-2-USB-Paar über **PipeWire/PulseAudio** au
 Digitale Quellen (SPDIF coax/optisch) lassen sich über USB nur messen, wenn USB- und SPDIF-Samplingrate gleich sind. Weichen sie ab, zeigt der Analyzer einen Hinweis wie **Samplingrate: SPDIF 44,1 ≠ USB 48 kHz**; ein Klick darauf passt die USB-Rate an. Das Zahnradmenü bietet **USB-Samplingrate** (Automatisch oder feste Rate) und **An SPDIF-Samplingrate anpassen**.
 
 Jede Änderung wird vorher bestätigt. Beim **ADI-2 DAC** ändert sich nur die Rate des DAC; die Samplingrate des PCs bleibt gleich, Musik vom PC wird für den DAC umgerechnet. Mit Quelle USB oder Auto folgt der DAC wieder der Rate des PCs, sobald kein Programm ihn nutzt. Bei den Pro-Modellen wird die Rate für den ganzen PC umgestellt. Andere Programme haben immer Vorrang: Solange Programme den DAC (bei Pro-Modellen: Audio) nutzen, ändert die App die Rate nicht und nennt sie. Ändert ein anderes Programm die Rate, übernimmt die App sie.
+
+Beim **ADI-2 DAC** mit Quelle USB gibt der Analyzer den DAC frei, solange nichts über USB spielt, und zeigt Stille. Programme, die den DAC direkt über ALSA ansprechen, können so ihre eigene Samplingrate wählen; mit dem Ton läuft der Analyzer wieder an und übernimmt diese Rate. Wechselt ein Player die Rate zwischen zwei Titeln fast ohne Pause oder ist die Quelle SPDIF gewählt, kann der laufende Analyzer die bisherige Rate noch festhalten. Dann die Wiedergabe kurz stoppen oder das Fenster schließen und nach einigen Sekunden neu starten.
 
 ## Ausgänge
 

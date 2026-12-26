@@ -1,10 +1,10 @@
 # Install the app on Android
 
-**Version: 1.4.2 (14)**
+**Version: 1.4.3 (15)**
 
 [Deutsch](de/android.md) · [Back to downloads](../../README.md#download)
 
-**File:** `Remote-for-ADI-2-Android-1.4.2.apk` from the [download section](../../README.md#download).
+**File:** `Remote-for-ADI-2-Android-1.4.3.apk` from the [download section](../../README.md#download).
 **Requires:** Android smartphone or tablet with USB host support (USB OTG), or a computer running [Remote for ADI-2 Host](../../README.md#download) for Wi-Fi control.
 
 ## 1. Download

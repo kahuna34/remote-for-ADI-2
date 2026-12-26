@@ -41,10 +41,12 @@ class LinuxAudioSource {
     this.rate,
     this.properties, [
     this.channels = 2,
+    this.index,
   ]);
   final String name, description;
   final int rate;
   final int channels;
+  final String? index;
   final Map<String, dynamic> properties;
 }
 
@@ -71,6 +73,7 @@ List<LinuxAudioSource> parsePactlJson(String output) {
           _sampleRate('${row['sample_specification'] ?? ''}'),
           Map<String, dynamic>.from(row['properties'] as Map? ?? {}),
           _sampleChannels('${row['sample_specification'] ?? ''}'),
+          row['index']?.toString(),
         ),
   ];
 }
@@ -104,6 +107,7 @@ List<LinuxAudioSource> parsePactlShort(String output) => [
             _sampleRate(line),
             const {},
             _sampleChannels(line),
+            fields[0],
           ),
         ];
       })(),
@@ -270,6 +274,18 @@ class LinuxPcmPacer {
   }
 }
 
+/// Noise at about -300 dBFS, far below every meter floor. Exact zeros let the
+/// analysis filters decay into subnormal numbers, which cost PCs much more CPU
+/// time than ordinary quiet audio.
+class LinuxStandbySilence {
+  static const peak = 1e-15;
+  int _state = 1;
+  List<double> take(int count) => List<double>.generate(count, (_) {
+    _state = (_state * 48271) % 0x7fffffff;
+    return (_state / 0x3fffffff - 1) * peak;
+  });
+}
+
 /// Shared by the local app and host. No system default route is changed.
 class LinuxAnalyzerCapture {
   LinuxAnalyzerCapture({
@@ -281,6 +297,8 @@ class LinuxAnalyzerCapture {
     this.listCards,
     this.deviceRate,
     this.useSystemRate,
+    this.allowStandby,
+    this.onStandbyChanged,
     LinuxProcessStarter? startProcess,
   }) : _run = run ?? Process.run,
        _startProcess = startProcess ?? startLinuxAudioProcess;
@@ -291,6 +309,8 @@ class LinuxAnalyzerCapture {
   final Future<List<int>> Function()? listCards;
   final int? Function()? deviceRate;
   final bool Function()? useSystemRate;
+  final bool Function()? allowStandby;
+  final void Function(bool)? onStandbyChanged;
   final LinuxProcessRunner _run;
   final LinuxProcessStarter _startProcess;
   final _events = StreamController<Map<String, dynamic>>.broadcast();
@@ -300,6 +320,7 @@ class LinuxAnalyzerCapture {
   StreamSubscription<List<int>>? _stdout, _stderr;
   Timer? _watch, _toneExpiry, _pcmTimer;
   bool _checking = false, _wanted = false;
+  int _routeErrors = 0;
   Timer? _retry;
   int _attempt = 0;
   int? _rate;
@@ -310,6 +331,220 @@ class LinuxAnalyzerCapture {
   final _starts = <Future<void>>{};
   bool _disposed = false;
   int _generation = 0, _toneGeneration = 0;
+
+  Timer? _standbyWatch, _silenceTimer;
+  bool _standby = false, _silenceActive = false;
+  int? _standbyOwner;
+  bool get _standbyBusy => _standbyOwner == _generation;
+  bool _toneLocked = false;
+  Future<void>? _standbyWork, _rateReady;
+  Duration? _idleSince;
+  Map<String, dynamic> _identity = const {};
+  int? _lastRate;
+  final _silence = LinuxStandbySilence();
+  bool get _standbyAllowed => !_toneLocked && allowStandby?.call() == true;
+
+  Future<String?> _playbackState() async {
+    final properties = _source?.properties;
+    final card = int.tryParse(
+      '${properties?['alsa.card'] ?? properties?['api.alsa.card'] ?? ''}',
+    );
+    if (card == null || card < 0) return null;
+    final status = (await _read('/proc/asound/card$card/pcm0p/sub0/status'))
+        .trim();
+    if (status == 'closed') return 'closed';
+    return RegExp(
+      r'^state:\s*(RUNNING|DRAINING|OPEN|SETUP|PREPARED|XRUN|PAUSED|SUSPENDED)\s*$',
+      multiLine: true,
+    ).firstMatch(status)?[1];
+  }
+
+  bool _playing(String? state) => state == 'RUNNING' || state == 'DRAINING';
+
+  void _startSessionTimers(int token) {
+    _watch = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => unawaited(_checkRoute(token)),
+    );
+    if (allowStandby == null) return;
+    _standbyWatch = Timer.periodic(const Duration(milliseconds: 100), (_) {
+      if (!_valid(token) || _standbyBusy) return;
+      _standbyWork = _track(_pollStandby(token));
+    });
+    var previous = _now;
+    double fraction = 0;
+    _silenceTimer = Timer.periodic(const Duration(microseconds: 16667), (_) {
+      final now = _now;
+      final seconds = math.min((now - previous).inMicroseconds / 1e6, .05);
+      previous = now;
+      if (!_valid(token) || !_silenceActive) {
+        fraction = 0;
+        return;
+      }
+      final rate = _lastRate ?? deviceRate?.call() ?? 48000;
+      final due = rate * seconds + fraction;
+      final frames = due.floor();
+      fraction = due - frames;
+      if (frames == 0) return;
+      final channels = linuxCaptureChannels(_source!.channels);
+      final count = frames * channels;
+      _emit(_silence.take(count), rate, channels);
+    });
+  }
+
+  void _emit(List<double> samples, int rate, int channels) {
+    _events.add({
+      'pcm': samples,
+      'channels': channels,
+      'sampleRate': rate,
+      'device': _source!.description,
+      'calibrationIdentity': _identity,
+      'routeVerified': true,
+      'mediaStreamVolume': 100,
+      'mediaStreamMax': 100,
+    });
+  }
+
+  Future<void> _pollStandby(int token) async {
+    _standbyOwner = token;
+    try {
+      if (!_valid(token)) return;
+      if (_standby && !_standbyAllowed) {
+        await _resumeStandby(token);
+        return;
+      }
+      final state = await _playbackState();
+      if (!_valid(token)) return;
+      if (_standby) {
+        if (!_standbyAllowed || _playing(state)) await _resumeStandby(token);
+        return;
+      }
+      if (!_standbyAllowed || state == null || _playing(state)) {
+        _idleSince = null;
+        return;
+      }
+      _idleSince ??= _now;
+      if (state == 'closed' ||
+          state == 'OPEN' ||
+          state == 'SETUP' ||
+          _now - _idleSince! >= const Duration(milliseconds: 500)) {
+        await _enterStandby(token);
+      }
+    } catch (error) {
+      await _fail('captureFailed', '$error', token);
+    } finally {
+      if (_standbyOwner == token) _standbyOwner = null;
+    }
+  }
+
+  bool _otherSource(Object? reference, LinuxAudioSource source) {
+    if (reference is! int && reference is! String) return false;
+    final ref = reference.toString();
+    if (ref.isEmpty || RegExp(r'\s').hasMatch(ref)) return false;
+    if (ref == source.name || ref == source.index) return false;
+    final index = int.tryParse(ref);
+    if (index != null) return index >= 0 && source.index != null;
+    return true; // A source name can be matched without its numeric index.
+  }
+
+  Future<bool> _sourceUnused(LinuxAudioSource source) async {
+    try {
+      final result = await _run('pactl', [
+        '-f',
+        'json',
+        'list',
+        'source-outputs',
+      ]).timeout(const Duration(milliseconds: 300));
+      if (result.exitCode == 0) {
+        try {
+          final rows = jsonDecode(result.stdout as String);
+          if (rows is! List) return false;
+          for (final row in rows) {
+            if (row is! Map || !_otherSource(row['source'], source)) {
+              return false;
+            }
+          }
+          return true;
+        } on FormatException {
+          // Older pactl supports only the short format.
+        }
+      }
+      final short = await _run('pactl', [
+        'list',
+        'source-outputs',
+        'short',
+      ]).timeout(const Duration(milliseconds: 300));
+      if (short.exitCode != 0) return false;
+      for (final line in const LineSplitter().convert(short.stdout as String)) {
+        if (line.trim().isEmpty) continue;
+        final fields = line.trim().split(RegExp(r'\s+'));
+        if (fields.length < 2 ||
+            int.tryParse(fields[0]) == null ||
+            !_otherSource(fields[1], source)) {
+          return false;
+        }
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _enterStandby(int token) async {
+    if (!_valid(token) || !_standbyAllowed) return;
+    _standby = true;
+    _silenceActive = true;
+    _idleSince = null;
+    onStandbyChanged?.call(true);
+    await _releaseRecording();
+    final source = _source;
+    if (!_valid(token) || source == null) return;
+    final card = int.tryParse(
+      '${source.properties['alsa.card'] ?? source.properties['api.alsa.card'] ?? ''}',
+    );
+    final status = (await _read('/proc/asound/card$card/pcm0c/sub0/status'))
+        .trim();
+    if (!_valid(token) || !_standbyAllowed) return;
+    if (!RegExp(
+          r'^state:\s*(RUNNING|DRAINING|OPEN|SETUP|PREPARED|XRUN|PAUSED|SUSPENDED)\s*$',
+          multiLine: true,
+        ).hasMatch(status) ||
+        !await _sourceUnused(source)) {
+      return;
+    }
+    final playback = await _playbackState();
+    if (!_valid(token) ||
+        !_standbyAllowed ||
+        playback == null ||
+        _playing(playback)) {
+      return;
+    }
+    try {
+      await _run('pactl', [
+        'suspend-source',
+        source.name,
+        '1',
+      ]).timeout(const Duration(milliseconds: 300));
+    } catch (_) {
+      // Releasing idle hardware is best effort, never a capture error.
+    } finally {
+      try {
+        await _run('pactl', [
+          'suspend-source',
+          source.name,
+          '0',
+        ]).timeout(const Duration(milliseconds: 300));
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _resumeStandby(int token) async {
+    if (!_valid(token) || !_standby) return;
+    _standby = false;
+    _idleSince = null;
+    onStandbyChanged?.call(false);
+    await _openRecording(token);
+  }
 
   Future<List<LinuxAudioSource>> _devices(String kind) async {
     try {
@@ -364,7 +599,9 @@ class LinuxAnalyzerCapture {
     _retry?.cancel();
     _retry = null;
     final token = ++_generation; // Reserve before the first await.
-    return _track(_start(token));
+    final work = _track(_start(token));
+    _standbyWork = work;
+    return work;
   }
 
   Future<void> _track(Future<void> work) {
@@ -412,12 +649,7 @@ class LinuxAnalyzerCapture {
       }
       // PipeWire may pick a surround profile with 3 or 5 channels (2.1, 4.1,
       // 5.0). Then only USB 1/2 is taken, by position and without remixing.
-      final channels = linuxCaptureChannels(source.channels);
-      final frontOnly = channels != source.channels;
-      final rate = await _captureRate(source);
-      if (!_valid(token)) return;
       _source = source;
-      _rate = rate;
       await _unityGain(source.name);
       if (!_valid(token)) return;
       final identity = <String, dynamic>{
@@ -429,6 +661,35 @@ class LinuxAnalyzerCapture {
         'usbProductId': source.properties['device.product.id'],
       };
       if (!_valid(token)) return;
+      _identity = identity;
+      _standbyOwner = token;
+      _startSessionTimers(token);
+      try {
+        final state = _standbyAllowed ? await _playbackState() : null;
+        if (!_valid(token)) return;
+        if (_standbyAllowed && state != null && !_playing(state)) {
+          await _enterStandby(token);
+        } else {
+          await _openRecording(token);
+        }
+      } finally {
+        if (_standbyOwner == token) _standbyOwner = null;
+      }
+    } on LinuxCaptureException catch (error) {
+      await _fail(error.code, error.detail, token);
+    } catch (error) {
+      await _fail('captureFailed', '$error', token);
+    }
+  }
+
+  Future<void> _openRecording(int token) async {
+    try {
+      final source = _source!;
+      final channels = linuxCaptureChannels(source.channels);
+      final frontOnly = channels != source.channels;
+      final rate = await _captureRate(source);
+      if (!_valid(token)) return;
+      _rate = rate;
       Process process;
       var wave = false;
       try {
@@ -477,11 +738,12 @@ class LinuxAnalyzerCapture {
           );
         }
       }
-      if (token != _generation) {
+      if (!_valid(token)) {
         await _terminate(process);
         return;
       }
       _capture = process;
+      _lastRate ??= rate;
       _linuxAnalyzerCapturePids.add(process.pid);
       _linuxAnalyzerPidChanges.add(linuxAnalyzerCapturePids);
       unawaited(
@@ -503,7 +765,11 @@ class LinuxAnalyzerCapture {
       var previous = Duration.zero;
       Duration? started;
       _pcmTimer = Timer.periodic(const Duration(microseconds: 16667), (_) {
-        if (token != _generation || !clock.isRunning) return;
+        if (!_valid(token) ||
+            !identical(_capture, process) ||
+            !clock.isRunning) {
+          return;
+        }
         final now = elapsed == null ? clock.elapsed : elapsed!() - started!;
         // A small startup reserve absorbs typical stdout pipe jitter.
         if (now < const Duration(milliseconds: 50)) {
@@ -513,16 +779,9 @@ class LinuxAnalyzerCapture {
         final samples = pacer?.take(now - previous) ?? <double>[];
         previous = now;
         if (samples.isEmpty) return;
-        _events.add({
-          'pcm': samples,
-          'channels': channels,
-          'sampleRate': actualRate,
-          'device': source.description,
-          'calibrationIdentity': identity,
-          'routeVerified': true,
-          'mediaStreamVolume': 100,
-          'mediaStreamMax': 100,
-        });
+        _lastRate = actualRate;
+        _silenceActive = false;
+        _emit(samples, actualRate!, channels);
       });
       var detail = '';
       _stderr = process.stderr.listen((bytes) {
@@ -533,7 +792,7 @@ class LinuxAnalyzerCapture {
       });
       _stdout = process.stdout.listen(
         (bytes) {
-          if (token != _generation) return;
+          if (!_valid(token) || !identical(_capture, process)) return;
           try {
             final samples = wave ? container.add(bytes) : raw.add(bytes);
             if (samples.isNotEmpty) {
@@ -544,6 +803,7 @@ class LinuxAnalyzerCapture {
                 container.sampleRate != null &&
                 actualRate != container.sampleRate) {
               actualRate = container.sampleRate;
+              _rate = _lastRate = actualRate;
               pacer = LinuxPcmPacer(actualRate!, channels);
             }
             pacer?.add(samples);
@@ -555,26 +815,27 @@ class LinuxAnalyzerCapture {
             unawaited(_fail('captureFailed', '$error', token));
           }
         },
-        onError: (Object error) =>
-            unawaited(_fail('captureFailed', '$error', token)),
+        onError: (Object error) {
+          if (identical(_capture, process)) {
+            unawaited(_fail('captureFailed', '$error', token));
+          }
+        },
       );
       unawaited(
         process.exitCode.then(
-          (code) => _fail(
-            RegExp(
-                  r'busy|in use|Device or resource',
-                  caseSensitive: false,
-                ).hasMatch(detail)
-                ? 'deviceBusy'
-                : (code == 127 ? 'captureFailed' : 'usbUnavailable'),
-            'Capture ended ($code). ${detail.trim()}',
-            token,
-          ),
+          (code) => identical(_capture, process)
+              ? _fail(
+                  RegExp(
+                        r'busy|in use|Device or resource',
+                        caseSensitive: false,
+                      ).hasMatch(detail)
+                      ? 'deviceBusy'
+                      : (code == 127 ? 'captureFailed' : 'usbUnavailable'),
+                  'Capture ended ($code). ${detail.trim()}',
+                  token,
+                )
+              : Future<void>.value(),
         ),
-      );
-      _watch = Timer.periodic(
-        const Duration(seconds: 2),
-        (_) => unawaited(_checkRoute(token)),
       );
       // A separate short watchdog guarantees detection after >2 s, even when
       // the route check is waiting for pactl (which itself has a timeout).
@@ -584,23 +845,29 @@ class LinuxAnalyzerCapture {
         }
       });
       if (actualRate == null && !wave) {
-        for (var attempt = 0; attempt < 20 && _valid(token); attempt++) {
-          final reported = await _recordingRate(
-            process.pid,
-          ).timeout(const Duration(milliseconds: 250), onTimeout: () => null);
-          if (!_valid(token)) return;
-          if (reported != null) {
-            actualRate = reported;
-            pacer = LinuxPcmPacer(reported, channels);
-            break;
+        // Rate readback may take several probes. Keep the standby poll free
+        // to release this recorder immediately if playback ends meanwhile.
+        _rateReady = _track(() async {
+          bool current() => _valid(token) && identical(_capture, process);
+          for (var attempt = 0; attempt < 20 && current(); attempt++) {
+            final reported = await _recordingRate(
+              process.pid,
+            ).timeout(const Duration(milliseconds: 250), onTimeout: () => null);
+            if (!current()) return;
+            if (reported != null) {
+              actualRate = reported;
+              _rate = _lastRate = reported;
+              pacer = LinuxPcmPacer(reported, channels);
+              return;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 100));
           }
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        }
-        if (!_valid(token)) return;
-        if (actualRate == null) {
-          await _fail('captureFailed', 'capture_rate_unknown', token);
-          return;
-        }
+          if (current()) {
+            await _fail('captureFailed', 'capture_rate_unknown', token);
+          }
+        }());
+      } else {
+        _rateReady = Future<void>.value();
       }
     } on LinuxCaptureException catch (error) {
       await _fail(error.code, error.detail, token);
@@ -624,7 +891,7 @@ class LinuxAnalyzerCapture {
 
   Timer? _stallWatch;
   Future<void> _recoverStall(int token) async {
-    if (!_valid(token)) return;
+    if (!_valid(token) || _standby || _standbyBusy) return;
     final name = _source?.name;
     final next = ++_generation; // Only one recovery per stalled recording.
     await _release();
@@ -655,6 +922,7 @@ class LinuxAnalyzerCapture {
     try {
       final sources = await _devices('sources');
       if (!_valid(token)) return;
+      _routeErrors = 0;
       final matches = sources.where((s) => s.name == _source?.name).toList();
       if (matches.isEmpty) {
         final alsa = await _alsa(null);
@@ -666,14 +934,18 @@ class LinuxAnalyzerCapture {
         return;
       }
       final source = matches.single;
-      final rate = await _captureRate(source);
+      final rate = _standby || _standbyBusy ? null : await _captureRate(source);
       if (!_valid(token)) return;
       if ((rate != null && rate != _rate) ||
           source.channels != _source?.channels) {
         await start(); // A clock/profile change is not a capture error.
       }
     } catch (error) {
-      await _fail('usbUnavailable', '$error', token);
+      // One unanswered query says nothing about the device. Losing the device
+      // ends the recorder itself; only repeated failures end the session.
+      if (_valid(token) && ++_routeErrors >= 3) {
+        await _fail('usbUnavailable', 'Route check: $error', token);
+      }
     } finally {
       _checking = false;
     }
@@ -814,6 +1086,25 @@ class LinuxAnalyzerCapture {
     await stopCalibrationTone();
     final toneToken = _toneGeneration;
     final token = _generation;
+    _toneLocked = true;
+    try {
+      await _standbyWork;
+      if (!_valid(token) || toneToken != _toneGeneration) {
+        throw StateError('Capture ended');
+      }
+      if (_standby) await _resumeStandby(token);
+      await _rateReady;
+      if (!_valid(token) || toneToken != _toneGeneration) {
+        throw StateError('Capture ended');
+      }
+      await _playCalibrationTone(token, toneToken);
+    } catch (_) {
+      if (toneToken == _toneGeneration) _toneLocked = false;
+      rethrow;
+    }
+  }
+
+  Future<void> _playCalibrationTone(int token, int toneToken) async {
     final source = _source;
     if (_capture == null || source == null) {
       throw StateError('No ADI-2 capture');
@@ -858,7 +1149,12 @@ class LinuxAnalyzerCapture {
     );
     unawaited(
       process.exitCode.then((code) {
-        if (identical(_tone, process) && code != 0) {
+        if (identical(_tone, process)) {
+          _tone = null;
+          _toneLocked = false;
+          _toneExpiry?.cancel();
+          _toneExpiry = null;
+          if (code == 0) return Future<void>.value();
           return _fail(
             'usbUnavailable',
             'ADI-2 test tone ended ($code).',
@@ -905,12 +1201,14 @@ class LinuxAnalyzerCapture {
   }
 
   Future<void> stopCalibrationTone() async {
-    _toneGeneration++;
+    final toneToken = ++_toneGeneration;
     _toneExpiry?.cancel();
     _toneExpiry = null;
     final process = _tone;
     _tone = null;
+    _toneLocked = process != null;
     if (process != null) await _terminate(process);
+    if (toneToken == _toneGeneration) _toneLocked = false;
   }
 
   Future<void> stop() async {
@@ -931,28 +1229,45 @@ class LinuxAnalyzerCapture {
 
   Future<void> _release() {
     _toneGeneration++;
+    _toneLocked = false;
     _watch?.cancel();
     _watch = null;
+    _standbyWatch?.cancel();
+    _standbyWatch = null;
+    _silenceTimer?.cancel();
+    _silenceTimer = null;
+    _routeErrors = 0;
+    _standby = _silenceActive = false;
+    _idleSince = null;
+    _source = null;
+    _rate = _lastRate = null;
+    _identity = const {};
+    _toneExpiry?.cancel();
+    _toneExpiry = null;
+    final tone = _tone;
+    _tone = null;
+    final recording = _releaseRecording();
+    if (tone == null) return recording;
+    final stoppedTone = _terminate(tone);
+    _cleanup = Future.wait([recording, stoppedTone]).then<void>((_) {});
+    return _cleanup;
+  }
+
+  Future<void> _releaseRecording() {
     _stallWatch?.cancel();
     _stallWatch = null;
     _pcmTimer?.cancel();
     _pcmTimer = null;
-    _toneExpiry?.cancel();
-    _toneExpiry = null;
-    final processes = [_capture, _tone].whereType<Process>().toList();
-    _capture = _tone = null;
-    _source = null;
-    _rate = null;
+    final process = _capture;
+    _capture = null;
+    _rateReady = null;
     final subscriptions = [
       _stdout,
       _stderr,
     ].whereType<StreamSubscription<List<int>>>().toList();
     _stdout = _stderr = null;
     _cleanup = _cleanup.then((_) async {
-      await Future.wait(processes.map(_terminate));
-      // Detachment is synchronous; the process exit above is the resource
-      // barrier. A completed stream's cancel future can belong to another zone
-      // (notably fake_async), and must not hold a fresh recording hostage.
+      if (process != null) await _terminate(process);
       for (final subscription in subscriptions) {
         unawaited(subscription.cancel());
       }

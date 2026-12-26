@@ -573,6 +573,7 @@ class Adi2Controller extends ChangeNotifier {
     _lastVolSentAt.clear();
     _ownWriteAt.clear();
     _confirmedValues.clear();
+    _pendingSourceWrites.clear();
     _confirmedMessages.clear();
     _hostGotParams = _hostGotStatus = false;
   }
@@ -682,6 +683,9 @@ class Adi2Controller extends ChangeNotifier {
   Adi2Status? status;
   final Map<int, int> _values = {}; // key: address<<8 | index
   final Map<int, int> _confirmedValues = {};
+  final Map<int, int> _pendingSourceWrites = {};
+  bool sourceWritePending(int address) =>
+      _pendingSourceWrites.containsKey(address);
   final Map<int, int> _confirmedMessages = {};
   int _connectionSession = 0;
   int _daFilterAttemptSession = -1;
@@ -1567,6 +1571,7 @@ class Adi2Controller extends ChangeNotifier {
     status = null;
     _values.clear();
     _confirmedValues.clear();
+    _pendingSourceWrites.clear();
     _confirmedMessages.clear();
     names.clear();
     _presetSession++;
@@ -1644,6 +1649,10 @@ class Adi2Controller extends ChangeNotifier {
           if (valueChanged) changed = true;
           _values[p.key] = p.value;
           _confirmedValues[p.key] = p.value;
+          if (p.index == OutIdx.source &&
+              _pendingSourceWrites[p.address] == p.value) {
+            _pendingSourceWrites.remove(p.address);
+          }
           _confirmedMessages[p.key] = _paramsMessages;
           // Der Host verteilt auch Presetantworten anderer Clients. Der
           // vorangestellte Flag-Wert ordnet die folgenden Daten einem Slot zu.
@@ -1732,6 +1741,7 @@ class Adi2Controller extends ChangeNotifier {
         _connectionSession++;
         status = null;
         _confirmedValues.clear();
+        _pendingSourceWrites.clear();
         _confirmedMessages.clear();
         notifyListeners();
         _watchdog?.cancel();
@@ -1808,6 +1818,9 @@ class Adi2Controller extends ChangeNotifier {
         }
       }
     }
+    if (index == OutIdx.source && volumeAddresses.contains(address)) {
+      _pendingSourceWrites[address] = value;
+    }
     _noteOwnWrites([Adi2Param(address, index, value)]);
     notifyListeners();
     if (offline) _scheduleOfflineSave();
@@ -1831,6 +1844,11 @@ class Adi2Controller extends ChangeNotifier {
     if (id == null || params.isEmpty) return;
     for (final p in params) {
       _values[p.key] = p.value;
+    }
+    for (final p in params) {
+      if (p.index == OutIdx.source && volumeAddresses.contains(p.address)) {
+        _pendingSourceWrites[p.address] = p.value;
+      }
     }
     _noteOwnWrites(params);
     notifyListeners();

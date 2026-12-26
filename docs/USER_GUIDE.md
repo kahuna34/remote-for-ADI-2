@@ -1,6 +1,6 @@
 # Remote for ADI-2 — User guide
 
-Version **1.4.2 (14)** · [Project overview](../README.md) · [Deutsch](BENUTZERHANDBUCH.md)
+Version **1.4.3 (15)** · [Project overview](../README.md) · [Deutsch](BENUTZERHANDBUCH.md)
 
 This guide describes the current app. Controls depend on the selected model and values reported by the device. Screenshots show Android devices and the English interface. The app has been tested with all supported ADI-2 models on an Android smartphone and an Android tablet, and with the ADI-2 DAC on a Mac, also through the host. Player integration uses the active media session on Android, Apple Music on iPhone and the computer player through a host.
 
@@ -181,6 +181,8 @@ The analyzer captures the selected ADI-2 USB pair through **PipeWire/PulseAudio*
 Digital sources (SPDIF coax/optical) can only be measured over USB when the USB and SPDIF sample rates match. If they differ, the analyzer shows a notice such as **Sample rate: SPDIF 44.1 ≠ USB 48 kHz**; click it to adjust the USB rate. The gear menu offers **USB sample rate** (Automatic or a fixed rate) and **Match SPDIF sample rate**.
 
 Every change asks for confirmation first. On the **ADI-2 DAC**, only the DAC's rate changes; the PC sample rate stays the same and music from the PC is resampled for the DAC. With source USB or Auto, the DAC follows the PC rate again as soon as no program uses it. On Pro models, the rate is changed for the whole PC. Other programs always take priority: while programs are using the DAC (or, on Pro models, audio), the app does not change the rate and names them. If another program changes the rate, the app accepts it.
+
+On the **ADI-2 DAC** with source USB, the analyzer releases the DAC while nothing is playing over USB and shows silence. Programs that address the DAC directly through ALSA can therefore choose their own sample rate; the analyzer starts again with the sound and follows that rate. If a player changes the rate from one track to the next with almost no pause, or if source SPDIF is selected, the running analyzer can still hold the previous rate. In that case stop playback briefly or close the window, then start playback again after a few seconds.
 
 ## Outputs
 

@@ -17,6 +17,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.4.3",
+          "buildVersion": "15",
+          "date": "2026-12-26",
+          "localizedDescription": "Version 1.4.3: mainly improvements for the Linux host; the iPhone app itself has no visible changes.",
+          "downloadURL": "https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.3/Remote-for-ADI-2-iPhone-1.4.3.ipa",
+          "size": 9800750,
+          "minOSVersion": "15.0"
+        },
+        {
           "version": "1.4.2",
           "buildVersion": "14",
           "date": "2026-12-26",
@@ -71,12 +80,12 @@
           "NSLocalNetworkUsageDescription": "Connects to Remote for ADI-2 Host on your computer over Wi-Fi."
         }
       },
-      "version": "1.4.2",
-      "buildVersion": "14",
+      "version": "1.4.3",
+      "buildVersion": "15",
       "versionDate": "2026-12-26",
-      "versionDescription": "Version 1.4.2: correct sample rate display from 88.2 kHz, ADI-2 DAC SPDIF input in the analyzer, mouse wheel and Link Volume improvements.",
-      "downloadURL": "https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.2/Remote-for-ADI-2-iPhone-1.4.2.ipa",
-      "size": 9799182
+      "versionDescription": "Version 1.4.3: mainly improvements for the Linux host; the iPhone app itself has no visible changes.",
+      "downloadURL": "https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.3/Remote-for-ADI-2-iPhone-1.4.3.ipa",
+      "size": 9800750
     }
   ],
   "news": []

@@ -1,3 +1,4 @@
+import 'linux_capture_standby.dart';
 import '../device/adi2_controller.dart';
 import '../device/loopback_routing.dart';
 import '../l10n/l10n.dart';
@@ -12,6 +13,29 @@ int? _activeDacAddress(Adi2Controller c) => switch (c.status?.activeOutput) {
   2 => Adi2Addr.ph34,
   _ => null,
 };
+
+/// Standby follows the device readback of the active output, never a UI target.
+bool dacAllowsLinuxCaptureStandby(Adi2Controller? c) {
+  if (c == null) return false;
+  final address = _activeDacAddress(c);
+  final source = address == null
+      ? null
+      : c.confirmedValue(address, OutIdx.source);
+  return linuxCaptureStandbyAllowed(
+    isDac: c.variant?.isDac == true,
+    connected:
+        !c.offline &&
+        !c.hostReconnecting &&
+        c.state == ConnState.connected &&
+        !c.analyzerSelfTestActive,
+    status: c.status,
+    confirmedSource: source,
+    sourceWritePending:
+        address == null ||
+        c.sourceWritePending(address) ||
+        source != c.value(address, OutIdx.source),
+  );
+}
 
 /// Confirmed SPDIF connector, including loopback captures.
 int? dacSpdifSource(Adi2Controller? c) {

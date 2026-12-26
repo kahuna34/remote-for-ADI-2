@@ -43,6 +43,7 @@ class AnalyzerController extends ChangeNotifier {
       deviceName: _deviceController?.device?.name,
       deviceRate: _deviceRate,
       useSystemRate: _useSystemRate,
+      allowStandby: () => dacAllowsLinuxCaptureStandby(_deviceController),
     );
     switch (method) {
       case 'permission':
@@ -1044,6 +1045,8 @@ class AnalyzerController extends ChangeNotifier {
                         deviceName: _deviceController?.device?.name,
                         deviceRate: _deviceRate,
                         useSystemRate: _useSystemRate,
+                        allowStandby: () =>
+                            dacAllowsLinuxCaptureStandby(_deviceController),
                       )).events
                     : _localEvents.stream)
                 .listen(

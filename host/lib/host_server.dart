@@ -1,3 +1,5 @@
+import 'package:adi2_remote/analyzer/linux_capture_standby.dart';
+
 import 'linux_audio_rate.dart';
 
 import 'package:adi2_remote/protocol/adi2_status.dart';
@@ -105,7 +107,30 @@ class HostServer extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _observeAudio() {
+  void _observeAudio({bool standbyOnly = false}) {
+    final message = _stateStatus == null ? null : parseSysex(_stateStatus!);
+    final status = message is Adi2StatusMessage
+        ? Adi2Status(message.data)
+        : null;
+    final address = switch (status?.activeOutput) {
+      0 => Adi2Addr.line,
+      1 => Adi2Addr.ph12,
+      2 => Adi2Addr.ph34,
+      _ => -1,
+    };
+    final source = _stateParams[address << 8 | OutIdx.source]?.value;
+    final allowed = linuxCaptureStandbyAllowed(
+      isDac: _deviceModel == 0x71,
+      connected: _usbOpen && devicePresent && _deviceName != null,
+      status: status,
+      confirmedSource: source,
+      sourceWritePending: _pendingSourceWrites.containsKey(address),
+    );
+    if (_standbyAllowed != allowed) {
+      _standbyAllowed = allowed;
+      analyzer.allowStandby(allowed);
+    }
+    if (standbyOnly) return;
     final audio = _root.audioRate;
     if (audio == null ||
         _deviceName == null ||
@@ -113,19 +138,7 @@ class HostServer extends ChangeNotifier {
         _deviceModel != 0x71) {
       return;
     }
-    final message = parseSysex(_stateStatus!);
-    if (message is! Adi2StatusMessage) return;
-    final status = Adi2Status(message.data);
-    final address = switch (status.activeOutput) {
-      0 => 3,
-      1 => 6,
-      2 => 9,
-      _ => -1,
-    };
-    final source = _stateParams.values
-        .where((p) => p.address == address && p.index == OutIdx.source)
-        .firstOrNull
-        ?.value;
+    if (message is! Adi2StatusMessage || status == null) return;
     final spdifSource =
         source == 1 || source == 2 || source == 4 || source == 5;
     final known =
@@ -620,6 +633,8 @@ class HostServer extends ChangeNotifier {
   // Only device readbacks belong in the snapshot; client writes and preset
   // transfer addresses must never become the new client's live settings.
   final Map<int, Adi2Param> _stateParams = {};
+  final Map<int, int> _pendingSourceWrites = {};
+  bool _standbyAllowed = false;
   final Map<int, Uint8List> _stateNames = {};
   Uint8List? _stateStatus;
   Duration _lastDeviceRx = Duration.zero, _lastPoll = Duration.zero;
@@ -734,6 +749,10 @@ class HostServer extends ChangeNotifier {
             }
             for (final p in params) {
               if (p.address < Adi2Addr.presetEqL) _stateParams[p.key] = p;
+              if (p.index == OutIdx.source &&
+                  _pendingSourceWrites[p.address] == p.value) {
+                _pendingSourceWrites.remove(p.address);
+              }
             }
           case Adi2NameMessage(:final slot)
               when bytes[5] == Adi2Cmd.nameToRemote:
@@ -927,6 +946,9 @@ class HostServer extends ChangeNotifier {
     filter.reset();
     _deviceModel = null;
     _stateParams.clear();
+    _pendingSourceWrites.clear();
+    _standbyAllowed = false;
+    analyzer.allowStandby(false);
     _stateNames.clear();
     _stateStatus = null;
     _probeModels.clear();
@@ -1164,6 +1186,16 @@ class HostServer extends ChangeNotifier {
               if (bytes[5] == Adi2Cmd.request) {
                 _request(bytes);
               } else {
+                final sent = parseSysex(bytes);
+                if (sent is Adi2ParamsMessage) {
+                  for (final p in sent.params) {
+                    if (p.index == OutIdx.source &&
+                        const [3, 6, 9].contains(p.address)) {
+                      _pendingSourceWrites[p.address] = p.value;
+                    }
+                  }
+                  _observeAudio(standbyOnly: true);
+                }
                 midi.send(bytes);
                 _pollAfterWrite();
               }
