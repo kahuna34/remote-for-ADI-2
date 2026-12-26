@@ -75,7 +75,7 @@ When the ADI-2 is connected by USB to a Mac or Windows PC, **Remote for ADI-2 Ho
 
 ### Installing and starting the host
 
-On Windows, run **Remote-for-ADI-2-Host-Windows-Setup-1.4.2.exe**. The host installs for your user account only and needs no administrator rights. Start it at the end of setup or any time from the Start menu (**All apps → Remote for ADI-2 Host**). Remove it under **Settings → Apps → Installed apps**; the uninstaller asks whether settings and pairings should be deleted too. On a Mac, drag the app into Applications; remove it by deleting it from Applications.
+On Windows, run **Remote-for-ADI-2-Host-Windows-Setup-1.4.3.exe**. The host installs for your user account only and needs no administrator rights. Start it at the end of setup or any time from the Start menu (**All apps → Remote for ADI-2 Host**). Remove it under **Settings → Apps → Installed apps**; the uninstaller asks whether settings and pairings should be deleted too. On a Mac, drag the app into Applications; remove it by deleting it from Applications.
 
 A normal start opens the interface. The icon appears in the Mac menu bar or the Windows notification area, possibly behind the ^ arrow. Left-click opens the interface; right-click opens the menu. Closing the window hides it; the host and existing smartphone connections keep running. Starting the program again brings the running interface forward. Autostart opens no window. **Exit** in the icon menu quits the program.
 

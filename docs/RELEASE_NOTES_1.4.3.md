@@ -2,7 +2,7 @@
 
 Version **1.4.3 (15)** · December 26, 2026
 
-This release mainly improves Linux. The Windows host stays at 1.4.2 and works with the 1.4.3 apps.
+This release mainly improves Linux. The Android, iPhone, Mac and Windows versions have no visible changes.
 
 ## Improved
 
@@ -17,7 +17,7 @@ This release mainly improves Linux. The Windows host stays at 1.4.2 and works wi
 
 - [Remote-for-ADI-2-Android-1.4.3.apk](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.3/Remote-for-ADI-2-Android-1.4.3.apk)
 - [Remote-for-ADI-2-Host-macOS-1.4.3.zip](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.3/Remote-for-ADI-2-Host-macOS-1.4.3.zip)
-- [Remote-for-ADI-2-Host-Windows-Setup-1.4.2.exe](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.2/Remote-for-ADI-2-Host-Windows-Setup-1.4.2.exe)
+- [Remote-for-ADI-2-Host-Windows-Setup-1.4.3.exe](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.3/Remote-for-ADI-2-Host-Windows-Setup-1.4.3.exe)
 - [Remote-for-ADI-2-Linux-1.4.3.AppImage](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.3/Remote-for-ADI-2-Linux-1.4.3.AppImage)
 - [Remote-for-ADI-2-Linux-1.4.3.deb](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.3/Remote-for-ADI-2-Linux-1.4.3.deb)
 - [Remote-for-ADI-2-iPhone-1.4.3.ipa](https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.3/Remote-for-ADI-2-iPhone-1.4.3.ipa)
