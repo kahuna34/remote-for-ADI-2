@@ -55,6 +55,9 @@ static void my_application_activate(GApplication* application) {
   gtk_window_set_default_size(window, 800, 600);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
+  // Impeller (OpenGLESSDF) verschluckt bei 100 % Skalierung einzelne
+  // 1-Pixel-Ränder (z. B. Link, Crossfeed, Balken/Linien); Skia zeichnet sie.
+  fl_dart_project_set_enable_impeller(project, FALSE);
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
 

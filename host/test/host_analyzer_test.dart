@@ -41,6 +41,124 @@ void main() {
     await capture.input.close();
   });
 
+  test(
+    'Round 70: topology restart preserves requests and waits for native stop',
+    () async {
+      await analyzer.start('a', AnalyzerBandResolution.third, send);
+      capture.stopping = Completer<void>();
+      final restart = analyzer.restart();
+      await Future<void>.delayed(Duration.zero);
+      expect(capture.stops, 1);
+      expect(capture.starts, 1);
+      capture.stopping!.complete();
+      await restart;
+      expect(capture.starts, 2);
+      capture.input.add(pcm());
+      expect(frames, hasLength(1));
+      expect(analyzer.analysisCount, 1);
+    },
+  );
+
+  test(
+    'Short capture gap restarts for every client without an error',
+    () async {
+      await analyzer.start('a', AnalyzerBandResolution.third, send);
+      await analyzer.start('b', AnalyzerBandResolution.sixth, send);
+      capture.input.add({'status': 'analyzer_interrupted'});
+      await Future<void>.delayed(Duration.zero);
+      expect(errors, isEmpty);
+      expect((capture.starts, capture.stops), (2, 1));
+      expect(analyzer.analysisCount, 2);
+      capture.input.add(pcm());
+      expect(frames, hasLength(2));
+    },
+  );
+
+  test(
+    'Repeated capture gaps end in an error; later gaps recover again',
+    () async {
+      await analyzer.start('a', AnalyzerBandResolution.third, send);
+      for (var i = 0; i < HostAnalyzer.maxInterruptions; i++) {
+        now += const Duration(seconds: 1);
+        capture.input.add({'status': 'analyzer_interrupted'});
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(errors, isEmpty);
+      capture.input.add({'status': 'analyzer_interrupted'});
+      await Future<void>.delayed(Duration.zero);
+      expect(errors, ['analyzer_no_input']);
+      await analyzer.start('a', AnalyzerBandResolution.third, send);
+      for (var i = 0; i < HostAnalyzer.maxInterruptions * 2; i++) {
+        now += const Duration(seconds: 5);
+        capture.input.add({'status': 'analyzer_interrupted'});
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(errors, hasLength(1));
+    },
+  );
+
+  test('Device change reopens until the endpoint is back', () {
+    fakeAsync((time) {
+      // Its work queue has to live in the simulated zone.
+      final analyzer = HostAnalyzer(capture: capture, now: () => now);
+      unawaited(analyzer.start('a', AnalyzerBandResolution.third, send));
+      time.flushMicrotasks();
+      void wait() {
+        now += HostAnalyzer.deviceChangeRetry;
+        time.elapse(HostAnalyzer.deviceChangeRetry);
+      }
+
+      capture.input.add({'status': 'analyzer_device_changed'});
+      wait();
+      expect(capture.starts, 2);
+      capture.input.add({'status': 'analyzer_no_input'});
+      wait();
+      expect(capture.starts, 3);
+      capture.input.add(pcm(rate: 96000));
+      expect(errors, isEmpty);
+      expect(frames, isNotEmpty);
+      // Recovered: a later missing input is an ordinary error again.
+      capture.input.add({'status': 'analyzer_no_input'});
+      time.flushMicrotasks();
+      expect(errors, ['analyzer_no_input']);
+    });
+  });
+
+  test('Device change gives up after the timeout and stops retrying', () {
+    fakeAsync((time) {
+      // Its work queue has to live in the simulated zone.
+      final analyzer = HostAnalyzer(capture: capture, now: () => now);
+      unawaited(analyzer.start('a', AnalyzerBandResolution.third, send));
+      time.flushMicrotasks();
+      capture.input.add({'status': 'analyzer_device_changed'});
+      for (var i = 0; i < 40 && errors.isEmpty; i++) {
+        now += HostAnalyzer.deviceChangeRetry;
+        time.elapse(HostAnalyzer.deviceChangeRetry);
+        capture.input.add({'status': 'analyzer_no_input'});
+        time.flushMicrotasks();
+      }
+      expect(errors, ['analyzer_no_input']);
+      expect(now, HostAnalyzer.deviceChangeTimeout);
+      final starts = capture.starts;
+      time.elapse(const Duration(seconds: 5));
+      expect(capture.starts, starts);
+    });
+  });
+
+  test('Stop during a device change starts no new capture', () {
+    fakeAsync((time) {
+      // Its work queue has to live in the simulated zone.
+      final analyzer = HostAnalyzer(capture: capture, now: () => now);
+      unawaited(analyzer.start('a', AnalyzerBandResolution.third, send));
+      time.flushMicrotasks();
+      capture.input.add({'status': 'analyzer_device_changed'});
+      unawaited(analyzer.stop('a'));
+      time.elapse(const Duration(seconds: 10));
+      expect(capture.starts, 1);
+      expect(errors, isEmpty);
+    });
+  });
+
   for (final channels in [6, 8]) {
     for (final version in [1, 2]) {
       test(

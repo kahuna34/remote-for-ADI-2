@@ -79,7 +79,11 @@ class _Analyzer extends AnalyzerController {
   @override
   Future<void> setActiveFor(Object owner, bool active) async {}
   @override
-  Future<void> setHostSource(HostClient? host) async {}
+  Future<void> setHostSource(
+    HostClient? host, {
+    Object? deviceIdentity,
+    bool available = true,
+  }) async {}
   @override
   void setMeterOnlyFor(Object owner, bool value) {}
 }

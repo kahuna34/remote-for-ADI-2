@@ -70,6 +70,25 @@ class ParamDef {
 
 const _onOff = ['Aus', 'An'];
 
+/// Auto is uncritical; explicit USB options include recording variants/pairs.
+/// Callers must suppress hints for missing or out-of-range device readbacks.
+bool isUsbSource(
+  Adi2Variant v,
+  int raw, {
+  required bool phones,
+  bool ph34 = false,
+  int? basicMode,
+}) {
+  final options = outputParams(
+    v,
+    phones: phones,
+    ph34: ph34,
+    basicMode: basicMode,
+  ).firstWhere((d) => d.index == OutIdx.source).options!;
+  final label = options.elementAtOrNull(raw);
+  return label == 'Auto' || label?.startsWith('USB') == true;
+}
+
 // ---------------------------------------------------------------------------
 // Ausgänge (Adresse 3 Line, 6 Phones 1/2, 9 Phones 3/4)
 

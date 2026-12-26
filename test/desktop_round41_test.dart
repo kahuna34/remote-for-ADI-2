@@ -86,7 +86,11 @@ class _Analyzer extends AnalyzerController {
   @override
   int get levelRevision => revision;
   @override
-  Future<void> setHostSource(HostClient? host) async {}
+  Future<void> setHostSource(
+    HostClient? host, {
+    Object? deviceIdentity,
+    bool available = true,
+  }) async {}
   @override
   void setMeterOnlyFor(Object owner, bool value) {}
   @override

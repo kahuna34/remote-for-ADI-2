@@ -5,11 +5,10 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   testWidgets(
-    'Wheel events step once and consume scroll, including small deltas',
+    'Wheel fractions, raw 120/normalized 20 notches, acceleration and scroll ownership',
     (tester) async {
       final steps = <int>[];
       final scroll = ScrollController();
-      addTearDown(scroll.dispose);
       var enabled = true;
       late StateSetter refresh;
       await tester.pumpWidget(
@@ -31,42 +30,48 @@ void main() {
           ),
         ),
       );
-
       Future<void> wheel(double delta) => tester.sendEventToBinding(
         PointerScrollEvent(
           position: tester.getCenter(find.byKey(const ValueKey('fader'))),
           scrollDelta: Offset(0, delta),
         ),
       );
-
       await wheel(-120);
-      await wheel(120);
-      await wheel(-1000);
-      expect(steps, [1, -1, 1]);
+      expect(steps, [1]);
+      await tester.pump(const Duration(milliseconds: 60));
+      await wheel(-20);
+      expect(steps, [1, 1]);
+      await tester.pump(const Duration(milliseconds: 60));
       for (var i = 0; i < 3; i++) {
         await wheel(-5);
       }
-      expect(steps, [1, -1, 1]);
-      expect(scroll.offset, 0);
+      expect(steps, hasLength(2));
       await wheel(-5);
-      expect(steps, [1, -1, 1, 1]);
-      // A direction change starts a fresh gesture; idle deltas do not accumulate.
+      expect(steps, [1, 1, 1]);
+      await tester.pump(const Duration(milliseconds: 59));
+      await wheel(-120);
+      expect(steps, [1, 1, 1, 1, 1, 1]);
+      // Direction changes get one step even during acceleration.
+      await wheel(120);
+      expect(steps.last, -1);
+      expect(steps, hasLength(7));
+      // Fractions expire only when the movement ends, and reverse cleanly.
       await wheel(-15);
       await wheel(5);
-      expect(steps, hasLength(4));
-      await tester.pump(const Duration(milliseconds: 251));
+      expect(DesktopScrollStepper.upPause, const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
       await wheel(15);
-      expect(steps, hasLength(4));
+      expect(steps, hasLength(7));
       await wheel(5);
-      expect(steps.last, -1);
+      expect(steps, hasLength(8));
       expect(scroll.offset, 0);
-
       refresh(() => enabled = false);
       await tester.pump();
-      await wheel(120);
-      expect(steps, hasLength(5));
+      await wheel(-120);
+      expect(steps, hasLength(8));
       expect(scroll.offset, 0);
       await tester.pumpWidget(const SizedBox());
+      scroll.dispose();
     },
   );
 }

@@ -217,6 +217,27 @@ extension _DesktopOverviewLayout on _OutputsPageState {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
+        if (c.outputToggleConfigured) ...[
+          const SizedBox(width: 12),
+          Tooltip(
+            message: tr('Ausgänge umschalten'),
+            child: OutlinedButton.icon(
+              key: const ValueKey('desktop-toggle-outputs'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Palette.amber,
+                side: const BorderSide(color: Palette.amber),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                minimumSize: const Size(0, 30),
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: c.isConnected && !c.hostReconnecting
+                  ? c.toggleOutputs
+                  : null,
+              icon: const Icon(Icons.swap_horiz, size: 18),
+              label: Text(tr('Toggle'), style: dts(12, color: Palette.amber)),
+            ),
+          ),
+        ],
         if (!c.variant!.isDac) ...[
           const SizedBox(width: 12),
           // Fit the complete controls into the space beside the title. The
@@ -911,16 +932,14 @@ extension _DesktopOverviewLayout on _OutputsPageState {
                                       : Palette.muted.withValues(alpha: 0.33),
                                   backgroundColor: reason != null
                                       ? Palette.bg
-                                      : !c.variant!.isDac && selected == value
+                                      : selected == value
                                       ? Palette.amber.withValues(alpha: 0.14)
                                       : null,
-                                  side: c.variant!.isDac && reason == null
-                                      ? null
-                                      : BorderSide(
-                                          color: !disabled && selected == value
-                                              ? Palette.amber
-                                              : Palette.line,
-                                        ),
+                                  side: BorderSide(
+                                    color: !disabled && selected == value
+                                        ? Palette.amber
+                                        : Palette.line,
+                                  ),
                                 ),
                                 onPressed: disabled
                                     ? null
@@ -985,7 +1004,11 @@ extension _DesktopOverviewLayout on _OutputsPageState {
   }
 
   Widget _desktopChoice(OutputInfo o, ParamDef def) {
-    if (def.index == OutIdx.source && o.address == Adi2Addr.ph12) {
+    final sourceWarning =
+        def.index == OutIdx.source && c.nonUsbOutputSource(o.address) != null;
+    if (def.index == OutIdx.source &&
+        o.address == Adi2Addr.ph12 &&
+        c.outputSourceFollowsLine(o.address)) {
       final hasLoopback = c.variant!.isDac
           ? dacLoopbackAddress(c) != null
           : loopbackOutputs(c).contains(o.address);
@@ -1002,7 +1025,11 @@ extension _DesktopOverviewLayout on _OutputsPageState {
               child: Text(
                 c.formatOutputSource(o.address),
                 key: ValueKey('desktop-channel-source-${o.address}'),
-                style: dts(11, height: 1),
+                style: dts(
+                  11,
+                  height: 1,
+                  color: sourceWarning ? Palette.amber : Palette.text,
+                ),
               ),
             ),
             if (hasLoopback)
@@ -1026,8 +1053,9 @@ extension _DesktopOverviewLayout on _OutputsPageState {
       );
     }
     return Tooltip(
-      message:
-          '${tr(def.name)} · ${def.index == OutIdx.source ? c.formatOutputSource(o.address) : def.format(c.valueOr(o.address, def.index, def.def))}',
+      message: sourceWarning
+          ? _sourceHint(c.nonUsbOutputSource(o.address)!)
+          : '${tr(def.name)} · ${def.index == OutIdx.source ? c.formatOutputSource(o.address) : def.format(c.valueOr(o.address, def.index, def.def))}',
       child: TextButton(
         key: ValueKey('desktop-choice-${o.address}-${def.index}'),
         style: TextButton.styleFrom(
@@ -1064,7 +1092,11 @@ extension _DesktopOverviewLayout on _OutputsPageState {
                           : null,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: dts(11, height: 1),
+                      style: dts(
+                        11,
+                        height: 1,
+                        color: sourceWarning ? Palette.amber : Palette.text,
+                      ),
                     ),
                   ),
                   if (def.index == OutIdx.source)

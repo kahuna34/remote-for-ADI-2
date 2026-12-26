@@ -30,6 +30,7 @@ import 'package:adi2_remote/ui/app_settings_page.dart';
 import 'package:adi2_remote/ui/analyzer_panel.dart';
 import 'package:adi2_remote/ui/eq_page.dart';
 import 'package:adi2_remote/ui/desktop/desktop_widgets.dart';
+import 'package:adi2_remote/ui/desktop/desktop_popup.dart';
 import 'package:adi2_remote/ui/desktop/desktop_loopback_flow.dart';
 import 'package:adi2_remote/ui/desktop/desktop_eq_window.dart';
 import 'package:adi2_remote/ui/analyzer_controls.dart';
@@ -278,6 +279,7 @@ void main() {
     Size size = const Size(1440, 900),
     bool compactScale = false,
     bool pairingAvailable = true,
+    VoidCallback? onQuit,
     DesktopWindows? windows,
   }) async {
     tester.view.devicePixelRatio = 1;
@@ -289,6 +291,7 @@ void main() {
     });
     final app = DesktopHostActions(
       clientCount: 2,
+      onQuit: onQuit,
       onPair: pairingAvailable ? () => paired++ : null,
       child: MaterialApp(
         theme: buildTheme(),
@@ -305,6 +308,160 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'Round 73b: gear menu uses desktop dropdowns including Linux audio',
+    (tester) async {
+      host.linuxAudio = {
+        'system': 'PipeWire 1.6.2',
+        'enabled': true,
+        'busy': false,
+        'restart': false,
+        'selectedRate': 48000,
+        'followSpdif': false,
+        'spdifRate': 44100,
+      };
+      await show(tester);
+      await tester.tap(key('desktop-settings'));
+      await tester.pumpAndSettle();
+      final menu = key('desktop-settings-popover');
+      expect(
+        find.descendant(
+          of: menu,
+          matching: find.byWidgetPredicate((w) => w is DropdownButton),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: menu, matching: find.byType(DesktopDropdown<int>)),
+        findsNWidgets(2),
+      );
+      expect(
+        find.descendant(
+          of: menu,
+          matching: find.byType(DesktopDropdown<AppLanguage>),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  for (final platform in [
+    TargetPlatform.linux,
+    TargetPlatform.macOS,
+    TargetPlatform.windows,
+  ]) {
+    testWidgets('Round 73b: quit host placement on $platform', (tester) async {
+      var quits = 0;
+      await show(tester, onQuit: () => quits++);
+      if (platform == TargetPlatform.linux) {
+        expect(key('linux-quit'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: key('desktop-header'),
+            matching: key('linux-quit'),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: key('linux-quit'),
+            matching: find.text('Host beenden'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: key('linux-quit'),
+            matching: find.byIcon(Icons.power_settings_new),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          tester.getRect(key('linux-quit')).top,
+          greaterThan(tester.getRect(key('desktop-demo-button')).bottom),
+        );
+        expect(tester.getRect(key('linux-quit')).right, lessThanOrEqualTo(104));
+        expect(
+          find.byTooltip(
+            'Beendet den Host ganz. Fenster schließen blendet ihn nur aus.',
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(key('linux-quit'));
+        expect(quits, 1);
+        await AppSettings.instance.setDesktopDesign(false);
+        await tester.pumpAndSettle();
+        expect(key('linux-quit'), findsNothing);
+        await tester.pumpWidget(
+          DesktopHostActions(
+            clientCount: 0,
+            onPair: null,
+            onQuit: () => quits++,
+            child: MaterialApp(
+              theme: buildTheme(),
+              home: AppSettingsPage(ctrl: ctrl, np: np),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: key('linux-quit'),
+            matching: find.text('Host beenden'),
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(key('linux-quit'));
+        expect(quits, 2);
+      } else {
+        expect(key('linux-quit'), findsNothing);
+      }
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.only(platform));
+  }
+
+  testWidgets(
+    'Round 70: Toggle follows device configuration and sends command 63',
+    (tester) async {
+      await show(tester);
+      expect(key('desktop-toggle-outputs'), findsNothing);
+      ctrl.values[Adi2Addr.device << 8 | 10] = 2;
+      ctrl.notifyListeners();
+      await tester.pump();
+      await tester.tap(key('desktop-toggle-outputs'));
+      expect(
+        ctrl.writes,
+        contains((Adi2Addr.device, DevIdx.doToggleOutputs, 0)),
+      );
+      ctrl.values[Adi2Addr.device << 8 | 10] = 0;
+      ctrl.notifyListeners();
+      await tester.pump();
+      expect(key('desktop-toggle-outputs'), findsNothing);
+    },
+    variant: macOS,
+  );
+
+  testWidgets(
+    'Round 70: first wheel event selects and edits an unselected fader',
+    (tester) async {
+      await show(tester);
+      expect(ctrl.selectedOutput, Adi2Addr.ph34);
+      final fader = key('desktop-volume-slider-${Adi2Addr.line}');
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: tester.getCenter(fader),
+          scrollDelta: const Offset(0, -120),
+        ),
+      );
+      await tester.pump();
+      expect(ctrl.selectedOutput, Adi2Addr.line);
+      expect(ctrl.volumeWrites, [(Adi2Addr.line, -299)]);
+    },
+    variant: macOS,
+  );
 
   testWidgets(
     'Desktop volume wheel uses 0.1 dB, clamps and ignores small deltas',
@@ -1070,7 +1227,8 @@ void main() {
           ph34: output.address == Adi2Addr.ph34,
         ).firstWhere((d) => d.index == OutIdx.source);
         final raw = ctrl.value(output.address, OutIdx.source);
-        final follows = output.address == Adi2Addr.ph12;
+        // Nur Pro-Modelle: Phones 1/2 folgt Line Out; DAC-Phones hat eine eigene Quelle.
+        final follows = output.address == Adi2Addr.ph12 && variant.hasInput;
         expect(
           key('desktop-channel-source-${output.address}'),
           raw == null && !follows ? findsNothing : findsOneWidget,
@@ -1428,7 +1586,7 @@ void main() {
 
   for (final outputsOnly in [false, true]) {
     testWidgets(
-      'Round 31 first contact only selects a strip (${outputsOnly ? 'outputs' : 'overview'})',
+      'Round 31 first contact selects a strip; Round 70 volume wheel also edits (${outputsOnly ? 'outputs' : 'overview'})',
       (tester) async {
         ctrl.values[Adi2Addr.device << 8 | 8] = 1;
         ctrl.values[(Adi2Addr.line + 1) << 8 | EqIdx2.btEnable] = 1;
@@ -1486,7 +1644,14 @@ void main() {
 
             await act();
             expect(ctrl.selectedOutput, Adi2Addr.line);
-            expect(ctrl.volumeWrites, isEmpty);
+            expect(
+              ctrl.volumeWrites,
+              wheel && name.startsWith('desktop-volume-')
+                  ? isNotEmpty
+                  : isEmpty,
+              reason:
+                  'Round 70 explicitly operates the first volume wheel notch',
+            );
             expect(ctrl.eqWrites, isEmpty);
             expect(ctrl.writes, isEmpty);
             await act();
@@ -2318,8 +2483,8 @@ void main() {
     tester,
   ) async {
     final raw = List<int>.filled(13, 0);
-    // io1: internal rate index 5 = 96 kHz (internalRates), clock 2 = SPDIF.
-    final io1 = (5 << 16) | (2 << 6);
+    // io1: internal rate index 6 = 96 kHz (internalRates), clock 2 = SPDIF.
+    final io1 = (6 << 16) | (2 << 6);
     for (var byte = 0; byte < 4; byte++) {
       raw[1 + byte] = (io1 >> (7 * byte)) & 0x7f;
     }

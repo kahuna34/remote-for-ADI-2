@@ -192,7 +192,11 @@ void main() {
                 contains('ADAT 3/4'),
               );
             }
-            for (final address in [Adi2Addr.line, Adi2Addr.ph34]) {
+            for (final address in [
+              Adi2Addr.line,
+              if (variant.isDac) Adi2Addr.ph12,
+              Adi2Addr.ph34,
+            ]) {
               await tester.tap(key('desktop-channel-$address'));
               await tester.pumpAndSettle();
               await tester.tap(key('desktop-choice-$address-${OutIdx.source}'));
@@ -213,6 +217,19 @@ void main() {
                 await tester.pumpAndSettle();
                 expect(c.writes.last, (address, OutIdx.source, 6));
               }
+              if (variant.isDac && address == Adi2Addr.ph12) {
+                final lineSource = c.value(Adi2Addr.line, OutIdx.source);
+                final option = key('desktop-source-option-$address-2');
+                expect(
+                  tester.widget<OutlinedButton>(option).onPressed,
+                  isNotNull,
+                );
+                c.writes.clear();
+                await tester.tap(option);
+                await tester.pumpAndSettle();
+                expect(c.writes, [(address, OutIdx.source, 2)]);
+                expect(c.value(Adi2Addr.line, OutIdx.source), lineSource);
+              }
               final popup = tester.getRect(key('desktop-popup'));
               expect(popup.left, greaterThanOrEqualTo(0));
               expect(popup.top, greaterThanOrEqualTo(0));
@@ -224,7 +241,7 @@ void main() {
             }
             expect(
               key('desktop-choice-${Adi2Addr.ph12}-${OutIdx.source}'),
-              findsNothing,
+              variant.isDac ? findsOneWidget : findsNothing,
             );
           }
         }

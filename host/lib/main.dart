@@ -1,3 +1,9 @@
+import 'package:adi2_remote/ui/linux_audio_settings.dart';
+
+import 'linux_audio_rate.dart';
+import 'linux_child_shutdown.dart';
+
+import 'package:adi2_remote/analyzer/linux_capture_activity.dart';
 import 'package:adi2_remote/desktop/desktop_host_actions.dart';
 
 // Die kompatible API der bereits eingetragenen Desktop-Pakete hält alle
@@ -71,6 +77,7 @@ import 'device_window_routes.dart';
 import 'package:adi2_remote/device/adi2_controller.dart';
 
 import 'host_device_startup.dart';
+import 'window_height.dart';
 import 'desktop_device_start_page.dart';
 
 import 'package:adi2_remote/desktop/desktop_windows.dart';
@@ -113,9 +120,17 @@ Future<void> main(List<String> arguments) async {
     final windowPreferences = WindowPreferenceService(
       SharedPreferencesStorePlatform.instance,
     );
+    if (opensSurfaceAtStartup(arguments)) {
+      await DesktopActivation.prepareSecondLaunch();
+    }
     _instance = await DesktopInstance.acquire(
       runtimeDirectory: DesktopInstance.runtimeDirectory,
       onWindowRequest: (kind, request) async {
+        if (Platform.isLinux && request['method'] == 'quit') {
+          await _windowReady.future;
+          unawaited(_hostAppKey.currentState!._quitLinux());
+          return true;
+        }
         if (kind == AuxiliaryWindow.device &&
             const ['openDevice', 'switchDevice'].contains(request['method'])) {
           final fleet = await _hostDevices.future;
@@ -232,7 +247,39 @@ Future<void> main(List<String> arguments) async {
     midi.preferredDevice = firstDevice.key;
     midi.pinned = true;
   }
-  final server = HostServer(
+  late final HostServer server;
+  final audioRate = Platform.isLinux
+      ? LinuxAudioRate(
+          system: NativeLinuxAudioSystem(),
+          configHome:
+              Platform.environment['XDG_CONFIG_HOME'] ??
+              '${Platform.environment['HOME']}/.config',
+          restartCapture: () => server.restartAudioCaptures(),
+          withCapturesPaused: (action) =>
+              server.withAudioCapturesPaused(action),
+          stopCaptures: () => server.stopAudioCaptures(),
+          save: (rate, follow) async {
+            await prefs.setInt('usb_rate', rate);
+            await prefs.setBool('follow_spdif', follow);
+          },
+          saveForced: (mark) async {
+            if (mark == null) {
+              await prefs.remove('usb_rate_forced');
+            } else {
+              await prefs.setString('usb_rate_forced', mark);
+            }
+          },
+        )
+      : null;
+  if (audioRate != null) {
+    final savedRate = prefs.getInt('usb_rate') ?? 0;
+    audioRate.selectedRate = linuxUsbRates.contains(savedRate) ? savedRate : 0;
+    // A previous session cannot authorize a new global rate change.
+    audioRate.followSpdif = false;
+    await audioRate.detect();
+  }
+  server = HostServer(
+    audioRate: audioRate,
     id: id,
     name: Platform.localHostname,
     pairing: pairing,
@@ -247,6 +294,10 @@ Future<void> main(List<String> arguments) async {
       }
     },
   );
+  // Needs the server: releasing the rate restarts a running recording.
+  if (audioRate != null) {
+    unawaited(audioRate.resumeLeftover(prefs.getString('usb_rate_forced')));
+  }
   if (firstDevice != null) {
     server.describeDevice(hostDeviceId(firstDevice.key), firstDevice.label);
   }
@@ -393,7 +444,8 @@ Future<void> _setupWindow() async {
           bounds.every((v) => v is num && v.isFinite) &&
           bounds[2] >= 640 &&
           bounds[3] >= 560) {
-        await windowManager.setBounds(
+        await restoreBounds(
+          windowManager,
           Rect.fromLTWH(
             (bounds[0] as num).toDouble(),
             (bounds[1] as num).toDouble(),
@@ -458,6 +510,9 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
   int _nextDeviceWindow = 0;
   String? _mainDeviceId;
   late final _surfaceController = Adi2Controller(
+    host: HostClient(
+      connectionLog: (event) => HostLog.write('Oberfläche: $event'),
+    ),
     localHost: widget.localHost,
     desktopSelection: widget.desktopSelection,
   );
@@ -507,6 +562,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
     await _surfaceController.host.stopAnalyzerAndWait();
     // Disconnect before settings are reloaded; pending work from the previous
     // device must never be replayed against the new route.
+    await _surfaceController.saveOfflineState();
     _surfaceController.disconnect();
     await _desktopWindows?.closeAll();
     _desktopWindows = DesktopAuxiliaryWindows();
@@ -526,7 +582,12 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
     if (_choosingBusy) return;
     setState(() => _choosingBusy = true);
     try {
-      await _deviceRoutes.select('main', id);
+      if (_surfaceController.offline) {
+        await _changeMainDevice(id);
+        _deviceRoutes.attach('main', id);
+      } else {
+        await _deviceRoutes.select('main', id);
+      }
     } finally {
       if (mounted) setState(() => _choosingBusy = false);
     }
@@ -629,7 +690,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
       }
     }
     if (!mounted || request != _managementRequest) return;
-    final wasChooser = _choosingDevice;
+    final wasChooser = _choosingDevice, wasVisible = _windowVisible;
     setState(() {
       _choosingDevice = chooser;
       if (!chooser) _surfaceCreated = true;
@@ -660,7 +721,8 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
             bounds.every((v) => v is num && v.isFinite) &&
             bounds[2] >= 640 &&
             bounds[3] >= 560) {
-          await _window.setBounds(
+          await restoreBounds(
+            _window,
             Rect.fromLTWH(
               (bounds[0] as num).toDouble(),
               (bounds[1] as num).toDouble(),
@@ -673,6 +735,14 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
           await _window.center();
         }
       }
+      // Leave a window alone that is already open at the user's size.
+      if (wasChooser || !wasVisible) {
+        try {
+          await limitWindowHeight(_window);
+        } catch (error) {
+          HostLog.write('Fensterhöhe konnte nicht angepasst werden: $error');
+        }
+      }
       if (!mounted || request != _managementRequest) return;
       await _updateDeviceTitle();
     }
@@ -680,6 +750,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
     await _window.setSkipTaskbar(false);
     if (await _window.isMinimized()) await _window.restore();
     await _window.show();
+    if (Platform.isLinux) LinuxCaptureActivity.setVisible(true);
     await _window.focus();
     await DesktopActivation.present();
     await _menu();
@@ -688,6 +759,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
   Future<void> _hideWindow() async {
     if (hostHasInterface && mounted) setState(() => _windowVisible = false);
     _countdown?.cancel();
+    if (Platform.isLinux) LinuxCaptureActivity.setVisible(false);
     await _window.hide();
     await DesktopActivation.hide();
     if (hostHasInterface) {
@@ -716,7 +788,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
         await _window.isMinimized()) {
       return;
     }
-    final bounds = await _window.getBounds();
+    final bounds = await rememberedBounds(_window);
     final prefs = await _preferences();
     await prefs.setString(
       _geometryKey,
@@ -751,6 +823,12 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
   @override
   void initState() {
     super.initState();
+    if (Platform.isLinux) {
+      LinuxCaptureActivity.setVisible(false);
+      for (final signal in [ProcessSignal.sigterm, ProcessSignal.sigint]) {
+        _exitSignals.add(signal.watch().listen((_) => unawaited(_quitLinux())));
+      }
+    }
     DesktopActivation.onReopen(() async {
       await _windowReady.future;
       await _openSurface();
@@ -781,7 +859,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
     widget.midi.onDevicesChanged = _changed;
     unawaited(_detect());
     _detectTimer = Timer.periodic(
-      const Duration(seconds: 5),
+      DesktopMidi.discoveryInterval,
       (_) => unawaited(_detect()),
     );
     unawaited(_initialize());
@@ -1193,6 +1271,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
       if (await _window.isMinimized()) await _window.restore();
       phase = 'show';
       await _window.show();
+      if (Platform.isLinux) LinuxCaptureActivity.setVisible(true);
       phase = 'focus';
       await _window.focus();
       phase = 'activation';
@@ -1245,8 +1324,66 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
     await _window.setSkipTaskbar(false);
     if (await _window.isMinimized()) await _window.restore();
     await _window.show();
+    if (Platform.isLinux) LinuxCaptureActivity.setVisible(true);
     await _window.focus();
     await DesktopActivation.present();
+  }
+
+  @override
+  void onWindowMinimize() {
+    if (Platform.isLinux) LinuxCaptureActivity.setMinimized(true);
+  }
+
+  @override
+  void onWindowRestore() {
+    if (Platform.isLinux) LinuxCaptureActivity.setMinimized(false);
+  }
+
+  final _exitSignals = <StreamSubscription<ProcessSignal>>[];
+  Future<void>? _linuxShutdown;
+  Future<void> _quitLinux() => _linuxShutdown ??= _shutdownLinux();
+
+  Future<void> _shutdownLinux() async {
+    _exiting = true;
+    _detectTimer?.cancel();
+    _stallTimer?.cancel();
+    _geometrySave?.cancel();
+    LinuxCaptureActivity.setVisible(false);
+    try {
+      await server.audioRate?.shutdown().timeout(const Duration(seconds: 7));
+    } catch (_) {
+      HostLog.write('Audio: Zurücksetzen beim Beenden nicht abgeschlossen');
+    }
+    final children = await LinuxChildShutdown.capture();
+    Future<void>? finishing;
+    Future<void> finish() => finishing ??= () async {
+      await children.terminate();
+      exit(0);
+    }();
+    final deadline = Timer(
+      const Duration(seconds: 3),
+      () => unawaited(finish()),
+    );
+    Future<void> step(Future<void> Function() action) async {
+      try {
+        await action().timeout(const Duration(milliseconds: 500));
+      } catch (_) {}
+    }
+
+    // Start the barriers together; no geometry/player timeout can postpone the
+    // capture shutdown. The kernel parent-death guard covers any late recorder.
+    await Future.wait([
+      step(server.stop),
+      if (_desktopWindows != null) step(_desktopWindows!.closeAll),
+      for (final windows in _deviceWindows.values) step(windows.closeAll),
+      step(_storeGeometry),
+    ]);
+    widget.fleet.dispose();
+    if (_instance != null) await step(_instance!.close);
+    if (widget.broadcast.isReady) await step(widget.broadcast.stop);
+    await step(_tray.destroy);
+    deadline.cancel();
+    await finish();
   }
 
   @override
@@ -1325,6 +1462,10 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
           } catch (_) {}
         }
       case 'quit':
+        if (Platform.isLinux) {
+          await _quitLinux();
+          return;
+        }
         _exiting = true;
         _detectTimer?.cancel();
         _stallTimer?.cancel();
@@ -1359,6 +1500,9 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
       DesktopAutostart.registration.value = null;
     }
     _autostartBridge.removeListener(_autostartChanged);
+    for (final subscription in _exitSignals) {
+      unawaited(subscription.cancel());
+    }
     _autostartBridge.dispose();
     AppSettings.instance.removeListener(_analyzerSettingsChanged);
     widget.desktopSelection?.removeListener(_hostSelectionChanged);
@@ -1395,6 +1539,28 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
     onSecure: _toggleBrowserHttps,
     textStyle: _browserTextStyle,
   );
+  Widget _audioSettings() {
+    final audio = server.audioRate;
+    if (audio == null) return const SizedBox.shrink();
+    return LinuxAudioControls(
+      listenable: audio,
+      read: () => audio.state,
+      send: (payload) => unawaited(
+        audio.configure(
+          deviceId: _mainDeviceId ?? widget.fleet.primaryId,
+          deviceName: _surfaceController.host.deviceConnected
+              ? _surfaceController.host.deviceName
+              : null,
+          rate: payload['rate'] as int?,
+          follow: payload['follow'] as bool?,
+          confirmed: payload['confirmed'] == true,
+          reset: payload['reset'] == true,
+          revision: payload['revision'] as int?,
+        ),
+      ),
+    );
+  }
+
   Widget _browserHint() => ListTile(
     leading: const Icon(Icons.info_outline),
     title: Text(
@@ -1409,6 +1575,11 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
 
   @override
   Widget build(BuildContext context) {
+    if (Platform.isLinux) {
+      LinuxCaptureActivity.setSurfaceVisible(
+        !_exiting && _surfaceCreated && !_management && !_choosingDevice,
+      );
+    }
     final expires = server.pairing.expires;
     final valid =
         server.pairing.code != null &&
@@ -1537,6 +1708,7 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
               Text(tr('Keine gekoppelten Geräte')),
           ],
           _browserAdvanced(),
+          _audioSettings(),
         ],
       ),
     );
@@ -1562,7 +1734,9 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
                     if (_pairing && _browserPairing) _browserHint(),
                   ],
                 ),
-                advancedControls: _browserAdvanced(),
+                advancedControls: Column(
+                  children: [_browserAdvanced(), _audioSettings()],
+                ),
                 endpoint: endpoint,
                 fallbackEndpoint: browserNameLink,
                 address: _address,
@@ -1616,6 +1790,9 @@ class _HostAppState extends State<HostApp> with TrayListener, WindowListener {
                     deviceChanging: _choosingBusy || server.switchingDevice,
                     deviceNotice: server.deviceNotice,
                     onPair: () => _show(true),
+                    onQuit: Platform.isLinux
+                        ? () => unawaited(_quitLinux())
+                        : null,
                     child: Adi2RemoteApp(
                       localHost: widget.localHost,
                       controller: _surfaceController,

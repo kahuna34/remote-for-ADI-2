@@ -12,6 +12,52 @@ import 'analyzer_capture_fake.dart';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  test('Round 70: restarting native capture retains its EventChannel subscription until disposal', () async {
+    const id = 'round70';
+    const methods = MethodChannel('adi2/analyzer/$id');
+    const events = MethodChannel('adi2/analyzer/$id/events');
+    const control = MethodChannel('adi2/analyzer');
+    final calls = <String>[];
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      control,
+      (_) async => null,
+    );
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(methods, (
+      call,
+    ) async {
+      calls.add(call.method);
+      return call.method == 'requestPermission' ? true : null;
+    });
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(events, (
+      call,
+    ) async {
+      calls.add('events:${call.method}');
+      return null;
+    });
+    addTearDown(() {
+      for (final channel in [control, methods, events]) {
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+      }
+    });
+    final capture = NativeHostAnalyzerCapture(
+      deviceId: id,
+      deviceName: 'ADI-2 Pro (99000001)',
+    );
+    final first = capture.events.listen((_) {});
+    await capture.start();
+    await capture.stop();
+    await first.cancel();
+    final second = capture.events.listen((_) {});
+    await capture.start();
+    expect(calls.where((m) => m == 'events:listen'), hasLength(1));
+    expect(calls.where((m) => m == 'events:cancel'), isEmpty);
+    expect(calls.where((m) => m == 'start'), hasLength(2));
+    await capture.stop();
+    await second.cancel();
+    await capture.dispose();
+    expect(calls.where((m) => m == 'events:cancel'), hasLength(1));
+  });
+
   for (final shortened in [false, true]) {
     test(
       'native capture uses full window identity; shortened=$shortened',

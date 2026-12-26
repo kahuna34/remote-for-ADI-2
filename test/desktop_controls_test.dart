@@ -42,6 +42,71 @@ void main() {
     expect(tester.takeException(), isNull);
   }, variant: macOS);
 
+  testWidgets(
+    'Desktop and Compact button themes animate in both directions',
+    (tester) async {
+      Future<void> show(bool desktop) async {
+        await AppSettings.instance.setDesktopDesign(desktop);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTheme(),
+            home: Scaffold(
+              body: Column(
+                children: [
+                  OutlinedButton(
+                    onPressed: () {},
+                    child: const Text('Outlined'),
+                  ),
+                  ElevatedButton(
+                    onPressed: () {},
+                    child: const Text('Elevated'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }
+
+      void expectButtonText(bool desktop) {
+        for (final label in ['Outlined', 'Elevated']) {
+          final style = DefaultTextStyle.of(tester.element(find.text(label)))
+              .style;
+          expect(style.fontSize, desktop ? desktopFontSize(13) : 14);
+          // dts(13) uses regular Archivo, including its variable weight axis.
+          expect(style.fontWeight, desktop ? FontWeight.w400 : FontWeight.w500);
+          expect(
+            style.fontVariations,
+            desktop
+                ? const [FontVariation('wght', 400), FontVariation('wdth', 100)]
+                : isNull,
+          );
+        }
+      }
+
+      await show(true);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expectButtonText(true);
+      for (final desktop in [false, true]) {
+        await show(desktop);
+        // Cover intermediate styles and the return to Material's defaults.
+        for (var frame = 0; frame < 20; frame++) {
+          await tester.pump(const Duration(milliseconds: 20));
+          expect(tester.takeException(), isNull);
+        }
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expectButtonText(desktop);
+      }
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.linux,
+      TargetPlatform.macOS,
+      TargetPlatform.windows,
+    }),
+  );
+
   Widget controls(ValueChanged<bool> change) => Column(
     mainAxisSize: MainAxisSize.min,
     children: [

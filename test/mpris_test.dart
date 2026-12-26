@@ -61,6 +61,7 @@ void main() {
       final state = parseMprisMetadata({
         'PlaybackStatus': const DBusString('Paused'),
         'Metadata': DBusDict.stringVariant({
+          'mpris:trackid': DBusObjectPath('/org/mpris/MediaPlayer2/firefox'),
           'xesam:title': const DBusString('D-Bus track'),
           'xesam:artist': DBusArray.string(['Artist']),
           'mpris:length': const DBusInt64(1000000),

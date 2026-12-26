@@ -72,6 +72,11 @@ class HostDeviceStartView extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (!devices.any((device) => device.connected))
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: Text(tr('Am Host wurde kein ADI-2 gefunden')),
+                    ),
                   Wrap(
                     spacing: 16,
                     runSpacing: 16,

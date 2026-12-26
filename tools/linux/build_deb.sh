@@ -62,7 +62,7 @@ Version: $version
 Architecture: amd64
 Maintainer: kahuna34 <307049302+kahuna34@users.noreply.github.com>
 Installed-Size: $size
-Depends: libgtk-3-0t64 | libgtk-3-0, libasound2t64 | libasound2, pulseaudio-utils, libayatana-appindicator3-1
+Depends: libgtk-3-0t64 | libgtk-3-0, libasound2t64 | libasound2, libegl1, libgles2, libgl1, pulseaudio-utils, libayatana-appindicator3-1
 Recommends: avahi-daemon, xdg-desktop-portal-gtk
 Section: sound
 Priority: optional

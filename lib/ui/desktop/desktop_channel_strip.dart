@@ -37,12 +37,7 @@ class _DesktopOutputCaptureState extends State<_DesktopOutputCapture>
 
   void _sync() {
     final c = widget.ctrl;
-    widget.analyzer.bindDeviceController(c);
-    unawaited(
-      widget.analyzer.setHostSource(
-        c.viaHost || c.embeddedHost ? c.host : null,
-      ),
-    );
+    unawaited(widget.analyzer.setDeviceSource(c));
     final active = _current && _foreground;
     _routing.setActive(active);
     if (_active != active) {
@@ -86,7 +81,10 @@ class _DesktopOutputCaptureState extends State<_DesktopOutputCapture>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _current = ModalRoute.isCurrentOf(context) ?? true;
+    _current =
+        (ModalRoute.isCurrentOf(context) ?? true) &&
+        (defaultTargetPlatform != TargetPlatform.linux ||
+            TickerMode.valuesOf(context).enabled);
     _sync();
   }
 
@@ -135,8 +133,10 @@ extension _DesktopChannels on _OutputsPageState {
         a == Adi2Addr.ph12 &&
         c.valueOr(Adi2Addr.device, 8, 0) == 0;
     // Block the selection gesture at hit testing; meters retain hover tooltips.
-    Widget editable(Widget child) =>
-        IgnorePointer(ignoring: inactive || a != selected, child: child);
+    Widget editable(Widget child, {bool volume = false}) => IgnorePointer(
+      ignoring: inactive || (!volume && a != selected),
+      child: child,
+    );
     final raw = c.value(a, OutIdx.volume);
     final volumeText = inactive || raw == null
         ? '—'
@@ -156,6 +156,7 @@ extension _DesktopChannels on _OutputsPageState {
     );
     final source = defs.where((d) => d.index == OutIdx.source).firstOrNull;
     final rawSource = c.value(a, OutIdx.source);
+    final nonUsbSource = c.nonUsbOutputSource(a);
     final balance = defs.firstWhere((d) => d.index == OutIdx.balance);
     final muted = c.valueOr(a, OutIdx.mute, 0) != 0;
     final dbu = raw == null ? null : _levelText(c.variant!, a, raw);
@@ -175,10 +176,8 @@ extension _DesktopChannels on _OutputsPageState {
           ? null
           : (event) {
               if (event is PointerScrollEvent) {
-                GestureBinding.instance.pointerSignalResolver.register(
-                  event,
-                  (_) => _selectEasyOutput(a),
-                );
+                // Selection observes the event; the fader owns its edit.
+                _selectEasyOutput(a);
               }
             },
       child: GestureDetector(
@@ -276,17 +275,22 @@ extension _DesktopChannels on _OutputsPageState {
                 const SizedBox(height: 2),
                 // A source button, a following source and an empty/readback
                 // placeholder must consume the same height in every strip.
-                SizedBox(
-                  key: ValueKey('desktop-channel-source-row-$a'),
-                  height: _desktopChannelSourceHeight,
-                  child:
-                      source != null &&
-                          (rawSource != null || c.outputSourceFollowsLine(a))
-                      ? editable(_desktopChoice(o, source))
-                      : Align(
-                          alignment: Alignment.centerLeft,
-                          child: _desktopLoopbackLabel(a),
-                        ),
+                Tooltip(
+                  message: nonUsbSource == null
+                      ? ''
+                      : _sourceHint(nonUsbSource),
+                  child: SizedBox(
+                    key: ValueKey('desktop-channel-source-row-$a'),
+                    height: _desktopChannelSourceHeight,
+                    child:
+                        source != null &&
+                            (rawSource != null || c.outputSourceFollowsLine(a))
+                        ? editable(_desktopChoice(o, source))
+                        : Align(
+                            alignment: Alignment.centerLeft,
+                            child: _desktopLoopbackLabel(a),
+                          ),
+                  ),
                 ),
                 const SizedBox(height: 2),
                 // Compact value/switch rows give their height back to the tracks.
@@ -457,6 +461,7 @@ extension _DesktopChannels on _OutputsPageState {
                         Expanded(
                           flex: 5,
                           child: editable(
+                            volume: true,
                             _DesktopVolumeFader(
                               key: ValueKey('desktop-volume-$a'),
                               ctrl: c,
@@ -474,6 +479,7 @@ extension _DesktopChannels on _OutputsPageState {
                           // Compact B/T labels free room for volume and meter values.
                           width: 52,
                           child: editable(
+                            volume: true,
                             _DesktopVolumeFader(
                               key: ValueKey('desktop-volume-$a'),
                               ctrl: c,
@@ -603,23 +609,15 @@ extension _DesktopChannels on _OutputsPageState {
                 SizedBox(
                   height: widget.desktopOutputsOnly ? 44 : 36,
                   child: editable(
-                    _HostControlSlider(
+                    HostBalanceControl(
                       raw: c.valueOr(a, balance.index, 0),
-                      min: balance.min,
-                      max: balance.max,
                       enabled:
                           !inactive &&
                           !c.hostReconnecting &&
                           c.value(a, balance.index) != null,
-                      label: tr('Balance'),
-                      fullWidth: true,
                       desktop: true,
                       desktopSelected: a == selected,
                       name: 'desktop-balance-$a',
-                      centerFill: true,
-                      format: formatBalance,
-                      onSettings: () => c.set(a, balance.index, 0),
-                      onReset: () => c.set(a, balance.index, 0),
                       onWrite: (raw) => c.set(a, balance.index, raw),
                     ),
                   ),
@@ -836,6 +834,10 @@ class _DesktopVolumeFaderState extends State<_DesktopVolumeFader> {
   int get _maximum => _definition.max;
   int get _ceiling =>
       math.min(_maximum, widget.ctrl.volumeLimit(widget.output));
+  int get _wheelTarget =>
+      widget.ctrl.volumeTarget(widget.output) ??
+      widget.ctrl.value(widget.output, OutIdx.volume) ??
+      widget.raw;
   void _stop({bool deferred = false}) {
     final ctrl = widget.ctrl, output = widget.output;
     void stop() {
@@ -912,14 +914,11 @@ class _DesktopVolumeFaderState extends State<_DesktopVolumeFader> {
               ),
               Expanded(
                 child: DesktopScrollStepper(
-                  // Höchstens 3 dB lauter pro Drehbewegung.
-                  maxUpSteps: 30,
+                  // Je nach Startlautstärke höchstens 20/12/6/3 dB pro Bewegung.
+                  maxUpStepsAtStart: () => desktopWheelRaiseLimit(_wheelTarget),
                   onStep: widget.enabled
                       ? (direction) {
-                          final current =
-                              widget.ctrl.volumeTarget(widget.output) ??
-                              widget.ctrl.value(widget.output, OutIdx.volume) ??
-                              widget.raw;
+                          final current = _wheelTarget;
                           final next = (current + direction).clamp(
                             _minimum,
                             _ceiling,
@@ -969,36 +968,42 @@ class _DesktopVolumeFaderState extends State<_DesktopVolumeFader> {
                             : '${tr('Limit')} ${fmtDb(widget.ctrl.volumeLimit(widget.output) / 10)}',
                         child: RotatedBox(
                           quarterTurns: 3,
-                          child: Slider(
-                            key: ValueKey(
-                              'desktop-volume-slider-${widget.output}',
+                          // A first pointer gesture still only selects a strip.
+                          // The enclosing scroll stepper receives wheel events
+                          // immediately, including on an unselected fader.
+                          child: IgnorePointer(
+                            ignoring: !widget.selected,
+                            child: Slider(
+                              key: ValueKey(
+                                'desktop-volume-slider-${widget.output}',
+                              ),
+                              min: _minimum.toDouble(),
+                              max: _maximum.toDouble(),
+                              divisions: _maximum - _minimum,
+                              // Mit Schutz steigt das Gerät langsam: nach dem
+                              // Loslassen zeigt der Fader den echten Wert, nicht
+                              // das Ziel.
+                              value: (_drag ?? widget.raw)
+                                  .clamp(_minimum, _ceiling)
+                                  .toDouble(),
+                              onChanged: widget.enabled
+                                  ? (value) {
+                                      final raw = math
+                                          .min(value.round(), _ceiling)
+                                          .clamp(_minimum, _ceiling);
+                                      setState(() => _drag = raw);
+                                      widget.ctrl.setVolume(widget.output, raw);
+                                    }
+                                  : null,
+                              onChangeEnd: widget.enabled
+                                  ? (_) {
+                                      setState(() => _drag = null);
+                                      // Commit the bounded drag target. The
+                                      // controller and host finish their protected
+                                      // ramp; release must not cancel it below max.
+                                    }
+                                  : null,
                             ),
-                            min: _minimum.toDouble(),
-                            max: _maximum.toDouble(),
-                            divisions: _maximum - _minimum,
-                            // Mit Schutz steigt das Gerät langsam: nach dem
-                            // Loslassen zeigt der Fader den echten Wert, nicht
-                            // das Ziel.
-                            value: (_drag ?? widget.raw)
-                                .clamp(_minimum, _ceiling)
-                                .toDouble(),
-                            onChanged: widget.enabled
-                                ? (value) {
-                                    final raw = math
-                                        .min(value.round(), _ceiling)
-                                        .clamp(_minimum, _ceiling);
-                                    setState(() => _drag = raw);
-                                    widget.ctrl.setVolume(widget.output, raw);
-                                  }
-                                : null,
-                            onChangeEnd: widget.enabled
-                                ? (_) {
-                                    setState(() => _drag = null);
-                                    // Commit the bounded drag target. The
-                                    // controller and host finish their protected
-                                    // ramp; release must not cancel it below max.
-                                  }
-                                : null,
                           ),
                         ),
                       ),
@@ -1209,6 +1214,10 @@ class _DesktopOutputMeterState extends State<_DesktopOutputMeter> {
         !widget.controller.inputRejected &&
         !widget.controller.phoneMicrophone &&
         widget.controller.pairFrame(pair ?? 0) != null;
+    final input = desktopOutputMeterInput(c, widget.output);
+    final inputWarning = (input || tap != null)
+        ? widget.controller.spdifInputWarning(c)
+        : null;
     final routed =
         widget.enabled &&
         (phonesViaLine ? derived : tap != null || derived) &&
@@ -1216,6 +1225,7 @@ class _DesktopOutputMeterState extends State<_DesktopOutputMeter> {
         c.value(widget.output, OutIdx.dim) != null &&
         c.value(widget.output, OutIdx.mute) != null;
     final clockSilence =
+        !input &&
         (!derived || fromLine && tap != 0) &&
         c.usbClockWarning &&
         (widget.controller
@@ -1251,6 +1261,8 @@ class _DesktopOutputMeterState extends State<_DesktopOutputMeter> {
       reason = 'Keine aktuellen USB-Pegeldaten';
     } else if (widget.controller.pairFrame(pair ?? 0) == null) {
       reason = 'Keine Pegeldaten fuer das USB-Paar';
+    } else if (inputWarning != null) {
+      reason = inputWarning;
     } else if (c.value(widget.output, OutIdx.volume) == null) {
       reason = 'Lautstaerke unbekannt';
     } else if (c.value(widget.output, OutIdx.dim) == null) {
@@ -1313,6 +1325,8 @@ class _DesktopOutputMeterState extends State<_DesktopOutputMeter> {
                               : Text(
                                   hint != null
                                       ? tr(hint)
+                                      : input
+                                      ? tr('Eingang')
                                       : derived
                                       ? tr('abgeleitet')
                                       : tr(
@@ -1335,6 +1349,19 @@ class _DesktopOutputMeterState extends State<_DesktopOutputMeter> {
                                     height: 1,
                                   ),
                                 ),
+                        ),
+                      if (inputWarning != null)
+                        Tooltip(
+                          key: ValueKey(
+                            'desktop-meter-spdif-warning-${widget.output}',
+                          ),
+                          message: inputWarning,
+                          triggerMode: TooltipTriggerMode.tap,
+                          child: const Icon(
+                            Icons.warning_amber,
+                            size: 12,
+                            color: Palette.amber,
+                          ),
                         ),
                       if (derived)
                         Tooltip(
@@ -1503,6 +1530,8 @@ class _DesktopOutputMeterState extends State<_DesktopOutputMeter> {
             painter: painter,
             output: widget.output,
             spacious: widget.spacious,
+            input: input,
+            referenceDbu: input ? c.currentRefDbu(widget.output) : null,
           ),
         ),
       ],
@@ -1565,7 +1594,11 @@ class _DesktopMeterValues extends StatefulWidget {
     required this.painter,
     required this.output,
     this.spacious = false,
+    this.input = false,
+    this.referenceDbu,
   });
+  final bool input;
+  final double? referenceDbu;
   final DesktopMeterPainter painter;
   final Object output;
   final bool spacious;
@@ -1713,9 +1746,13 @@ class _DesktopMeterValuesState extends State<_DesktopMeterValues> {
                   fit: BoxFit.scaleDown,
                   child: MeterValueField(
                     child: Text(
-                      (rms ? _shownRms : _shown) == null
+                      (rms ? _shownRms : _shown) == null ||
+                              widget.input && widget.referenceDbu == null
                           ? '—'
-                          : desktopMeterNumber((rms ? _shownRms : _shown)![i]),
+                          : desktopMeterNumber(
+                              (rms ? _shownRms : _shown)![i] +
+                                  (widget.referenceDbu ?? 0),
+                            ),
                       key: ValueKey(
                         'desktop-meter-${rms ? 'rms' : 'value'}-${widget.output}-$i',
                       ),
@@ -1749,7 +1786,11 @@ class _DesktopMeterValuesState extends State<_DesktopMeterValues> {
         child: FittedBox(
           fit: BoxFit.scaleDown,
           child: Text(
-            'dBFS',
+            widget.input
+                ? widget.output == Adi2Addr.line
+                      ? 'dBu (RCA)'
+                      : 'dBu'
+                : 'dBFS',
             maxLines: 1,
             style: dts(spacious ? 10 : 9, color: Palette.muted, height: 1),
           ),
@@ -1887,11 +1928,11 @@ extension _DesktopSliderPresentation on _HostControlSliderState {
         Expanded(
           child: Row(
             children: [
-              Text('L', style: dts(9, color: Palette.muted)),
+              _balanceEnd(false, dts(9, color: Palette.muted)),
               const SizedBox(width: 2),
               Expanded(child: slider),
               const SizedBox(width: 2),
-              Text('R', style: dts(9, color: Palette.muted)),
+              _balanceEnd(true, dts(9, color: Palette.muted)),
             ],
           ),
         ),

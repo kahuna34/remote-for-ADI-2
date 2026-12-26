@@ -200,12 +200,60 @@ class _DesktopShellState extends State<_DesktopShell> {
                                 ],
                               ),
                             ),
+                            if (!kIsWeb)
+                              Padding(
+                                padding: EdgeInsets.only(
+                                  bottom: c.offline ? 18 : 10,
+                                ),
+                                child: _DesktopDemoButton(ctrl: c),
+                              ),
                             if (!c.offline)
                               Padding(
                                 padding: const EdgeInsets.only(bottom: 18),
                                 child: Text(
                                   c.viaHost ? '• HOST' : '• USB',
                                   style: dts(9, color: Palette.green),
+                                ),
+                              ),
+                            if (!kIsWeb &&
+                                defaultTargetPlatform == TargetPlatform.linux &&
+                                DesktopHostActions.maybeOf(context)?.onQuit !=
+                                    null)
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(6, 0, 6, 12),
+                                child: Tooltip(
+                                  message: tr(
+                                    'Beendet den Host ganz. Fenster schließen blendet ihn nur aus.',
+                                  ),
+                                  child: InkWell(
+                                    key: const ValueKey('linux-quit'),
+                                    borderRadius: BorderRadius.circular(9),
+                                    onTap: DesktopHostActions.maybeOf(context)!
+                                        .onQuit,
+                                    child: SizedBox(
+                                      height: 64,
+                                      width: double.infinity,
+                                      child: Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          const Icon(
+                                            Icons.power_settings_new,
+                                            size: 21,
+                                            color: Palette.muted,
+                                          ),
+                                          const SizedBox(height: 8),
+                                          Text(
+                                            tr('Host beenden'),
+                                            style: dts(
+                                              10,
+                                              color: Palette.muted,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
                           ],
@@ -273,6 +321,11 @@ class _DesktopConnectionStatus extends StatelessWidget {
         (!ctrl.viaHost || ctrl.host.deviceConnected);
     final text = ctrl.offline
         ? tr('OFFLINE')
+        : ctrl.viaHost &&
+              ctrl.host.connected &&
+              !ctrl.host.deviceConnected &&
+              !ctrl.host.deviceChanging
+        ? tr('Am Host wurde kein ADI-2 gefunden')
         : ctrl.hostReconnecting
         ? tr('Verbinde neu …')
         : waiting
@@ -311,6 +364,105 @@ class _DesktopConnectionStatus extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+enum _DesktopDemoAction { exit }
+
+/// Demo jederzeit starten, auch wenn ein ADI-2 angeschlossen ist.
+class _DesktopDemoButton extends StatelessWidget {
+  const _DesktopDemoButton({required this.ctrl});
+  final Adi2Controller ctrl;
+
+  Future<void> _open(BuildContext context) async {
+    final box = context.findRenderObject() as RenderBox?;
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (box == null || overlay == null) return;
+    // Rechts neben dem Knopf, unten bündig: das Menü verdeckt weder den
+    // Knopf noch die HOST-Anzeige darunter.
+    final rect = Rect.fromPoints(
+      box.localToGlobal(Offset.zero, ancestor: overlay),
+      box.localToGlobal(box.size.bottomRight(Offset.zero), ancestor: overlay),
+    );
+    final active = ctrl.offline;
+    final value = await showMenu<Object>(
+      context: context,
+      color: Palette.surf,
+      position: RelativeRect.fromLTRB(
+        rect.right + 14,
+        rect.bottom,
+        overlay.size.width - rect.right - 14,
+        overlay.size.height - rect.bottom,
+      ),
+      items: [
+        for (final model in supportedModels)
+          PopupMenuItem(
+            key: ValueKey('desktop-demo-${model.name}'),
+            value: model,
+            height: 36,
+            child: Text(model.name, style: dts(12)),
+          ),
+        if (active) ...[
+          const PopupMenuDivider(),
+          PopupMenuItem(
+            key: const ValueKey('desktop-demo-exit-menu'),
+            value: _DesktopDemoAction.exit,
+            height: 36,
+            child: Row(
+              children: [
+                const Icon(Icons.logout, size: 16, color: Palette.red),
+                const SizedBox(width: 8),
+                Text(tr('Demo beenden'), style: dts(12, color: Palette.red)),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+    if (value is SupportedModel) {
+      await ctrl.startOffline(value.variant, label: value.name);
+    } else if (value == _DesktopDemoAction.exit) {
+      await ctrl.leaveOffline();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final active = ctrl.offline;
+    final color = active ? Palette.amber : Palette.muted;
+    return Tooltip(
+      message: tr('Demo starten'),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          key: const ValueKey('desktop-demo-button'),
+          borderRadius: BorderRadius.circular(5),
+          onTap: () => unawaited(_open(context)),
+          child: Container(
+            width: 58,
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: active ? Palette.amber : Palette.line),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  tr('Demo'),
+                  style: dts(10, weight: 600, color: color, height: 1.15),
+                ),
+                Text(
+                  tr('Modus'),
+                  style: dts(10, weight: 600, color: color, height: 1.15),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

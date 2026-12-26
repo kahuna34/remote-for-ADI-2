@@ -20,6 +20,8 @@ class _CaptureProcess extends Fake implements Process {
   final errors = StreamController<List<int>>();
   final exited = Completer<int>();
   @override
+  int get pid => 12345;
+  @override
   Stream<List<int>> get stdout => output.stream;
   @override
   Stream<List<int>> get stderr => errors.stream;
@@ -85,6 +87,11 @@ void main() {
         hasLength(2),
       );
       expect(selectLinuxAudioSources([anonymous], 'ADI-2 Pro'), [anonymous]);
+      expect(
+        selectLinuxAudioSources([anonymous], 'ADI-2 Pro (99000001)'),
+        isEmpty,
+      );
+
       const token = LinuxAudioSource(
         'alsa_input.usb-RME_ADI2_Pro_1990000010',
         'ADI-2 Pro',
@@ -101,6 +108,8 @@ void main() {
   test('Round 56: ambiguous Linux capture reports a distinct error without recording', () async {
     var starts = 0;
     final capture = LinuxAnalyzerCapture(
+      deviceRate: () => 48000,
+      listCards: () async => [],
       deviceName: 'ADI-2 Pro',
       run: (_, _) async => ProcessResult(
         1,
@@ -195,6 +204,8 @@ void main() {
       final process = _CaptureProcess();
       final received = <Map<String, dynamic>>[];
       final capture = LinuxAnalyzerCapture(
+        deviceRate: () => 48000,
+        listCards: () async => [],
         elapsed: () => time.elapsed,
         readDmi: (_) async => 'Linux',
         run: (_, _) async => ProcessResult(
@@ -243,6 +254,8 @@ void main() {
       final output = <double>[];
       final arrivals = <Duration>[];
       final capture = LinuxAnalyzerCapture(
+        deviceRate: () => 48000,
+        listCards: () async => [],
         elapsed: () => time.elapsed,
         readDmi: (_) async => 'Test Linux',
         run: (command, args) async {
@@ -352,6 +365,8 @@ void main() {
       final firstPcm = Completer<Map<String, dynamic>>();
       final lost = Completer<Map<String, dynamic>>();
       final capture = LinuxAnalyzerCapture(
+        deviceRate: () => 96000,
+        listCards: () async => [],
         run: (_, args) async => ProcessResult(
           1,
           args.contains('json') ? 1 : 0,
@@ -528,6 +543,8 @@ void main() {
     'missing source reports usbUnavailable without starting a recorder',
     () async {
       final capture = LinuxAnalyzerCapture(
+        deviceRate: () => 48000,
+        listCards: () async => [],
         run: (_, _) async => ProcessResult(0, 0, '[]', ''),
         startProcess: (_, _) => throw StateError('No recorder expected'),
       );
@@ -541,6 +558,8 @@ void main() {
   test('missing recorder tools gives an actionable package message', () async {
     final commands = <String>[];
     final capture = LinuxAnalyzerCapture(
+      deviceRate: () => 48000,
+      listCards: () async => [],
       run: (_, _) async => ProcessResult(0, 0, '[{"name":"ADI-2"}]', ''),
       startProcess: (command, _) async {
         commands.add(command);

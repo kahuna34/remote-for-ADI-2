@@ -10,6 +10,8 @@ import 'package:flutter/services.dart';
 
 import 'host_log.dart';
 
+final _linuxSystemRates = Expando<bool>();
+
 abstract class HostAnalyzerCapture {
   Stream<dynamic> get events;
   Future<void> start();
@@ -17,9 +19,15 @@ abstract class HostAnalyzerCapture {
 }
 
 class LinuxHostAnalyzerCapture implements HostAnalyzerCapture {
-  LinuxHostAnalyzerCapture({String? deviceName})
-    : _capture = LinuxAnalyzerCapture(deviceName: deviceName);
-  final LinuxAnalyzerCapture _capture;
+  LinuxHostAnalyzerCapture({String? deviceName}) {
+    _capture = LinuxAnalyzerCapture(
+      deviceName: deviceName,
+      deviceRate: () => fallbackRate,
+      useSystemRate: () => _linuxSystemRates[this] ?? false,
+    );
+  }
+  int? fallbackRate;
+  late final LinuxAnalyzerCapture _capture;
   @override
   Stream<dynamic> get events => _capture.events;
   @override
@@ -36,14 +44,39 @@ class NativeHostAnalyzerCapture implements HostAnalyzerCapture {
   String get _suffix => deviceId == null ? '' : '/$deviceId';
   MethodChannel get _method => MethodChannel('adi2/analyzer$_suffix');
   Future<void>? _created;
+  late final StreamController<dynamic> _events =
+      StreamController<dynamic>.broadcast(
+        onListen: () => unawaited(_ensureEvents().catchError(_events.addError)),
+      );
+  StreamSubscription<dynamic>? _nativeEvents;
+  Future<void>? _listening;
   Future<void> _ensureCreated() => _created ??= () async {
     if (deviceId != null) await _control.invokeMethod<void>('create', deviceId);
   }();
-  @override
-  Stream<dynamic> get events async* {
+  Future<void> _ensureEvents() => _listening ??= () async {
     await _ensureCreated();
-    yield* EventChannel('adi2/analyzer$_suffix/events')
-        .receiveBroadcastStream();
+    _nativeEvents = EventChannel('adi2/analyzer$_suffix/events')
+        .receiveBroadcastStream()
+        .listen(_events.add, onError: _events.addError);
+  }();
+  @override
+  Stream<dynamic> get events => _events.stream;
+
+  Future<void> dispose() async {
+    try {
+      await stop();
+    } on PlatformException {
+      // Creation/start may already have failed because the device disappeared.
+    } on MissingPluginException {
+      // An embedding without capture has no native resources to release.
+    }
+    try {
+      await _listening;
+    } catch (_) {
+      // A failed platform channel never acquired an event subscription.
+    }
+    await _nativeEvents?.cancel();
+    await _events.close();
   }
 
   @override
@@ -55,6 +88,7 @@ class NativeHostAnalyzerCapture implements HostAnalyzerCapture {
       throw PlatformException(code: 'analyzer_invalid_target');
     }
     await _ensureCreated();
+    if (_events.hasListener) await _ensureEvents();
     if (await _method.invokeMethod<bool>('requestPermission') != true) {
       throw PlatformException(code: 'analyzer_permission');
     }
@@ -148,6 +182,7 @@ class HostAnalyzer {
   StreamSubscription<dynamic>? _subscription;
   Future<void> _work = Future.value();
   bool _running = false, _disposed = false, _restartRequired = false;
+  bool _starting = false;
   int _generation = 0;
   int _channels = 2;
   final _pairMeters = CapturePairMeters();
@@ -194,6 +229,50 @@ class HostAnalyzer {
     if (c != null && received is int && received >= 0) c.acked = received;
   }
 
+  bool _capturePaused = false;
+  void useSystemRate(bool enabled) {
+    if (capture case final LinuxHostAnalyzerCapture linux) {
+      _linuxSystemRates[linux] = enabled;
+    }
+  }
+
+  /// Pause demand without dropping clients. The queue only holds capture
+  /// barriers, never the rate action that needs those barriers to complete.
+  Future<bool> pauseCapture() async {
+    final changed = !_capturePaused;
+    _capturePaused = true;
+    _generation++;
+    if (_starting && capture is LinuxHostAnalyzerCapture) await capture.stop();
+    await _queue();
+    return changed;
+  }
+
+  Future<void> resumeCapture() {
+    _capturePaused = false;
+    return _queue();
+  }
+
+  Future<void> restart() {
+    _deviceChangeTimer?.cancel();
+    if (_disposed) return Future.value();
+    _generation++;
+    _restartRequired = true;
+    for (final client in _clients.values) {
+      client.timer?.cancel();
+      client.timer = null;
+      client.metadata = null;
+      client.pending = null;
+      client.pairMeters.clear();
+      client.sentAt = null;
+    }
+    for (final analysis in _analyses.values) {
+      analysis.timer?.cancel();
+    }
+    _analyses.clear();
+    _refreshAnalyses();
+    return _queue();
+  }
+
   Future<void> stop(Object client) {
     _clients.remove(client)?.timer?.cancel();
     _refreshAnalyses();
@@ -201,6 +280,9 @@ class HostAnalyzer {
     if (_clients.isEmpty) {
       _generation++;
       _restartRequired = true;
+      if (_starting && capture is LinuxHostAnalyzerCapture) {
+        unawaited(capture.stop());
+      }
     }
     return _queue();
   }
@@ -218,7 +300,7 @@ class HostAnalyzer {
   }
 
   Future<void> _queue() {
-    _work = _work.then((_) => _reconcile());
+    _work = _work.catchError((Object _) {}).then((_) => _reconcile());
     return _work;
   }
 
@@ -230,9 +312,17 @@ class HostAnalyzer {
     try {
       await capture.stop();
     } catch (_) {
+      if (_capturePaused) {
+        _restartRequired = true;
+        rethrow;
+      }
       /* Already unavailable. */
     }
-    await _subscription?.cancel();
+    // capture.stop() above is the resource barrier. Detaching the event
+    // listener is synchronous; its cancellation future can belong to another
+    // zone (e.g. a broadcast stream under fake_async) and must not block a
+    // subsequent start or disposal.
+    unawaited(_subscription?.cancel());
     _subscription = null;
   }
 
@@ -241,7 +331,7 @@ class HostAnalyzer {
       _restartRequired = false;
       if (_running || _subscription != null) await _stopCapture();
     }
-    if (_disposed || _clients.isEmpty) {
+    if (_disposed || _clients.isEmpty || _capturePaused) {
       if (_running || _subscription != null) await _stopCapture();
       return;
     }
@@ -264,8 +354,16 @@ class HostAnalyzer {
           if (_running && generation == _generation) _fail('analyzer_no_input');
         },
       );
-      await capture.start();
-      if (_clients.isEmpty || _disposed || generation != _generation) {
+      _starting = true;
+      try {
+        await capture.start();
+      } finally {
+        _starting = false;
+      }
+      if (_clients.isEmpty ||
+          _disposed ||
+          _capturePaused ||
+          generation != _generation) {
         await _stopCapture();
       }
     } catch (error) {
@@ -273,10 +371,77 @@ class HostAnalyzer {
     }
   }
 
+  /// Windows meldet eine kurze Lücke im sonst laufenden Audiostrom. Die
+  /// Clients bleiben bestehen; nur bei gehäuften Lücken gilt es als Fehler.
+  static const interruptionWindow = Duration(seconds: 10);
+  static const maxInterruptions = 5;
+  final _interruptions = <Duration>[];
+
+  /// Nach einem Gerätewechsel (z. B. andere USB-Rate) fehlt der Eingang kurz.
+  /// So lange wird erneut geöffnet, bevor die Clients einen Fehler sehen.
+  static const deviceChangeTimeout = Duration(seconds: 8);
+  static const deviceChangeRetry = Duration(milliseconds: 500);
+  Duration? _deviceChangeUntil;
+  Timer? _deviceChangeTimer;
+  bool _recover(String status) {
+    final now = _now();
+    if (status == 'analyzer_device_changed' && _deviceChangeUntil == null) {
+      _deviceChangeUntil = now + deviceChangeTimeout;
+      HostLog.write('Analyzer capture: Gerät geändert, öffne neu');
+    }
+    if (_deviceChangeUntil case final until?
+        when status == 'analyzer_device_changed' ||
+            status == 'analyzer_no_input') {
+      _deviceChangeTimer?.cancel();
+      if (now >= until) {
+        _deviceChangeUntil = null;
+        return false;
+      }
+      _deviceChangeTimer = Timer(deviceChangeRetry, () => unawaited(restart()));
+      return true;
+    }
+    if (status != 'analyzer_interrupted') return false;
+    _interruptions
+      ..removeWhere((at) => now - at >= interruptionWindow)
+      ..add(now);
+    if (_interruptions.length > maxInterruptions) {
+      _interruptions.clear();
+      return false;
+    }
+    HostLog.write('Analyzer capture: kurz unterbrochen, Neustart');
+    unawaited(restart());
+    return true;
+  }
+
   void _fail(String status, {String? detail}) {
+    if (_recover(status)) return;
     HostLog.write(
       'Analyzer capture: $status${const ['no_candidates', 'ambiguous_candidates'].contains(detail) ? ' ($detail)' : ''}',
     );
+    if (capture is LinuxHostAnalyzerCapture &&
+        const [
+          'usbUnavailable',
+          'captureFailed',
+          'deviceBusy',
+        ].contains(status)) {
+      // Linux capture owns its retry timer. Keep every lease/subscription alive
+      // so restored PCM can reach the same clients after a view or USB change.
+      for (final client in _clients.values.toList()) {
+        client.timer?.cancel();
+        client.timer = null;
+        client.pending = null;
+        client.metadata = null;
+        client.pairMeters.clear();
+        client.send('analyzer_error', {'code': status, 'detail': ?detail});
+      }
+      for (final analysis in _analyses.values) {
+        analysis.timer?.cancel();
+      }
+      _analyses.clear();
+      _pairMeters.reset();
+      _refreshAnalyses();
+      return;
+    }
     final code = status == 'permissionDenied' || status == 'analyzer_permission'
         ? 'analyzer_permission'
         : status == 'analyzer_capture_ambiguous'
@@ -353,6 +518,7 @@ class HostAnalyzer {
         }
       }
       _channels = channels;
+      _deviceChangeUntil = null;
       if (channels > 2) {
         _pairMeters.add(pcm, rate, channels);
         for (final client in _clients.values) {
@@ -535,6 +701,10 @@ class HostAnalyzer {
 
   Future<void> dispose() async {
     _disposed = true;
+    _deviceChangeTimer?.cancel();
+    if (_starting && capture is LinuxHostAnalyzerCapture) {
+      unawaited(capture.stop());
+    }
     for (final c in _clients.values) {
       c.timer?.cancel();
     }
@@ -545,6 +715,9 @@ class HostAnalyzer {
     _analyses.clear();
     _generation++;
     await _queue();
+    if (capture case final NativeHostAnalyzerCapture native) {
+      await native.dispose();
+    }
     if (capture case final LinuxHostAnalyzerCapture linux) {
       await linux.dispose();
     }

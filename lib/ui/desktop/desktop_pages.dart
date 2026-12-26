@@ -317,6 +317,7 @@ Widget _desktopStatus(BuildContext context, Adi2Controller c) {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          LinuxAudioSettings(host: c.host, statusOnly: true),
           // Alle Karten einer Reihe gleich hoch (höchster Inhalt).
           IntrinsicHeight(
             child: Row(

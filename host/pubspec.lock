@@ -7,7 +7,7 @@ packages:
       path: ".."
       relative: true
     source: path
-    version: "1.2.4+9"
+    version: "1.4.1+13"
   android_file_picker:
     dependency: transitive
     description:

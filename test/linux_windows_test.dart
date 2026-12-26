@@ -153,14 +153,14 @@ void main() {
         final setting = key('linux-analyzer-fps-setting');
         final desktopDropdown = find.descendant(
           of: setting,
-          matching: find.byType(DesktopSelection<int>),
+          matching: find.byType(DesktopDropdown<int>),
         );
         final smartDropdown = find.descendant(
           of: setting,
           matching: find.byType(DropdownButton<int>),
         );
         int? currentFps() => desktopDesign
-            ? tester.widget<DesktopSelection<int>>(desktopDropdown).value
+            ? tester.widget<DesktopDropdown<int>>(desktopDropdown).value
             : tester.widget<DropdownButton<int>>(smartDropdown).value;
         expect(desktopDropdown, desktopDesign ? findsOneWidget : findsNothing);
         expect(smartDropdown, desktopDesign ? findsNothing : findsOneWidget);
@@ -168,7 +168,7 @@ void main() {
         expect(
           desktopDesign
               ? tester
-                    .widget<DesktopSelection<int>>(desktopDropdown)
+                    .widget<DesktopDropdown<int>>(desktopDropdown)
                     .items
                     .map((i) => i.value)
               : tester
@@ -178,10 +178,8 @@ void main() {
           [30, 60],
         );
         for (final fps in [60, 30]) {
-          if (!desktopDesign) {
-            await tester.tap(smartDropdown);
-            await tester.pumpAndSettle();
-          }
+          await tester.tap(desktopDesign ? desktopDropdown : smartDropdown);
+          await tester.pumpAndSettle();
           await tester.tap(find.text('$fps fps').last);
           await tester.pumpAndSettle();
           expect(AppSettings.instance.linuxAnalyzerFps, fps);

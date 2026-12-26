@@ -1,4 +1,9 @@
+import 'linux_audio_rate.dart';
+
+import 'package:adi2_remote/protocol/adi2_status.dart';
+import 'package:adi2_remote/protocol/adi2_params.dart';
 import 'package:adi2_remote/desktop/host_interface.dart';
+import 'package:adi2_remote/device/volume_options.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -9,6 +14,7 @@ import 'package:adi2_remote/host/host_protocol.dart';
 import 'package:adi2_remote/l10n/l10n.dart';
 import 'package:adi2_remote/protocol/adi2_codec.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'host_log.dart';
 import 'lan_address.dart';
@@ -67,6 +73,7 @@ class HostServer extends ChangeNotifier {
     required this.pairing,
     required this.midi,
     required this.persist,
+    this.audioRate,
     HostVolumeFilter? filter,
     HostAnalyzer? analyzer,
     HostPlayer? player,
@@ -83,7 +90,67 @@ class HostServer extends ChangeNotifier {
            analyzer ??
            (Platform.isLinux
                ? IsolatedHostAnalyzer()
-               : HostAnalyzer(capture: NativeHostAnalyzerCapture()));
+               : HostAnalyzer(capture: NativeHostAnalyzerCapture())) {
+    audioRate?.addListener(_audioChanged);
+  }
+  final LinuxAudioRate? audioRate;
+  void _audioChanged() {
+    for (final peer in _allSessions.toList()) {
+      if (peer.envelope != null &&
+          peer.loopback &&
+          pairing.devices[peer.deviceId]?.local == true) {
+        _send(peer, 'linux_audio', audioRate!.state);
+      }
+    }
+    notifyListeners();
+  }
+
+  void _observeAudio() {
+    final audio = _root.audioRate;
+    if (audio == null ||
+        _deviceName == null ||
+        _stateStatus == null ||
+        _deviceModel != 0x71) {
+      return;
+    }
+    final message = parseSysex(_stateStatus!);
+    if (message is! Adi2StatusMessage) return;
+    final status = Adi2Status(message.data);
+    final address = switch (status.activeOutput) {
+      0 => 3,
+      1 => 6,
+      2 => 9,
+      _ => -1,
+    };
+    final source = _stateParams.values
+        .where((p) => p.address == address && p.index == OutIdx.source)
+        .firstOrNull
+        ?.value;
+    final spdifSource =
+        source == 1 || source == 2 || source == 4 || source == 5;
+    final known =
+        message.data.length >= 5 &&
+        status.spdifLock &&
+        status.spdifOptical == (source == 2 || source == 5);
+    // Wie lib/analyzer/dac_spdif_input.dart: Passt das Bit „SPDIF source“
+    // nicht zur Quelle (ADI-2 DAC, 20.12.2026), gilt bei SPDIF-Clock die
+    // interne Rate des Geräts als Eingangsrate.
+    final khz = known
+        ? double.tryParse(status.spdifRate.replaceAll('k', ''))
+        : spdifSource && message.data.length >= 5 && status.clockSource == 2
+        ? double.tryParse(status.internalRate.replaceAll('k', ''))
+        : null;
+    unawaited(
+      audio.deviceState(
+        deviceId: targetId,
+        name: _deviceName!,
+        dac: _deviceModel == 0x71,
+        source: source,
+        spdifRate: khz == null ? null : (khz * 1000).round(),
+      ),
+    );
+  }
+
   // Only the root owns listeners, pairing and network services. Child runtimes
   // reuse the proven single-device polling/filter path without binding ports.
   HostServer? _parent;
@@ -91,6 +158,45 @@ class HostServer extends ChangeNotifier {
   final Map<String, HostServer> _devices = {};
   String? targetId, targetLabel;
   bool devicePresent = true;
+  final linkedOutputs = <int>{};
+  Future<void>? _linkedLoaded;
+  String get _linkedKey => 'host_volume_link_v1.${targetId ?? id}';
+  Future<void> _loadLinked() => _linkedLoaded ??= () async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final serial = RegExp(r'\((\d+)\)')
+          .firstMatch(_deviceName ?? '')
+          ?.group(1);
+      final saved = prefs.getStringList(_linkedKey);
+      final legacy = serial == null
+          ? null
+          : prefs.getString('vopts_sn_$serial');
+      linkedOutputs.addAll(
+        (saved ?? VolumeOptions.decode(legacy).linked.map((a) => '$a').toList())
+            .map(int.tryParse)
+            .whereType<int>()
+            .where(const [3, 6, 9].contains),
+      );
+    } catch (_) {
+      // Storage failure does not interrupt an otherwise usable session.
+    }
+  }();
+  Future<void> _saveLinked() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(
+        _linkedKey,
+        linkedOutputs.map((a) => '$a').toList(),
+      );
+    } catch (_) {}
+  }
+
+  void _sendLinked(_Peer peer) => _send(peer, 'volume_link', {
+    'outputs': linkedOutputs.toList(),
+    if (targetId != null) 'targetDevice': targetId,
+    'deviceEpoch': targetId == null ? _usbGeneration : peer.routeEpoch,
+  });
+
   int _routeSerial = 0;
   Iterable<_Peer> get _allSessions => _parent == null
       ? {..._sessions, for (final d in _devices.values) ...d._sessions}
@@ -112,7 +218,11 @@ class HostServer extends ChangeNotifier {
   void setDevicePresent(String id, bool present) {
     final runtime = _runtime(id);
     if (runtime == null || runtime.devicePresent == present) return;
-    runtime.devicePresent = present;
+    if (!present) {
+      runtime.usbLost();
+      return;
+    }
+    runtime.devicePresent = true;
     _announceDevices();
   }
 
@@ -131,7 +241,12 @@ class HostServer extends ChangeNotifier {
 
   void _announceDevices() {
     for (final peer in _allSessions.toList()) {
-      if (peer.envelope != null && peer.supportsDeviceSelection) {
+      // Match the authenticated handshake: an undescribed default route has
+      // no device-selection list. An empty list would make retained clients
+      // require a selection that this route cannot offer after USB recovery.
+      if (targetId != null &&
+          peer.envelope != null &&
+          peer.supportsDeviceSelection) {
         _send(peer, 'devices', {
           'devices': deviceList,
           'selectedDevice': peer.owner?.targetId,
@@ -146,11 +261,74 @@ class HostServer extends ChangeNotifier {
       ? this
       : _devices[identifier];
 
-  bool get _multipleDevices => _root.deviceList.length > 1;
-
   void _deviceMissing(_Peer peer) {
     peer.routeEpoch = ++_root._routeSerial;
-    _send(peer, 'device_missing', {'deviceEpoch': peer.routeEpoch});
+    _send(peer, 'device_missing', {
+      'deviceEpoch': targetId == null ? _usbGeneration : peer.routeEpoch,
+    });
+  }
+
+  Future<void> stopAudioCaptures() async {
+    await Future.wait(
+      [this, ..._devices.values].map((r) => r.analyzer.pauseCapture()),
+    );
+  }
+
+  Future<void> withAudioCapturesPaused(Future<void> Function() action) async {
+    final paused = <HostAnalyzer, HostServer>{};
+    try {
+      for (final runtime in [this, ..._devices.values]) {
+        final analyzer = runtime.analyzer;
+        // Include this analyzer before awaiting, so a failed stop still resumes.
+        paused[analyzer] = runtime;
+        if (!await analyzer.pauseCapture().timeout(
+          const Duration(milliseconds: 1500),
+        )) {
+          paused.remove(analyzer);
+        }
+      }
+      await action();
+    } finally {
+      await Future.wait(
+        paused.entries.map((entry) async {
+          final analyzer = entry.key;
+          analyzer.useSystemRate(
+            audioRate?.usesDeviceRate(entry.value._deviceName) ?? false,
+          );
+          await analyzer.resumeCapture().timeout(
+            const Duration(milliseconds: 1500),
+          );
+        }),
+      );
+    }
+  }
+
+  Future<void> restartAudioCaptures() async {
+    for (final runtime in [this, ..._devices.values]) {
+      await runtime._analyzerOperation(() => runtime.analyzer.restart());
+    }
+  }
+
+  Future<void> restartAnalyzers() async {
+    for (final runtime in [this, ..._devices.values]) {
+      await runtime._analyzerOperation(() => runtime.analyzer.restart());
+      for (final peer in runtime._sessions.toList()) {
+        if (peer.envelope != null) {
+          runtime._send(peer, 'analyzer_reset');
+        }
+      }
+    }
+  }
+
+  Future<void> _analyzerOperation(Future<void> Function() operation) async {
+    try {
+      await operation();
+    } catch (error) {
+      HostLog.write('Analyzer: Vorgang fehlgeschlagen (${error.runtimeType})');
+      for (final peer in _sessions.toList()) {
+        _send(peer, 'analyzer_error', {'code': 'analyzer_no_input'});
+      }
+    }
   }
 
   Future<void> reconnectDevices() async {
@@ -167,7 +345,9 @@ class HostServer extends ChangeNotifier {
           if (peer.envelope != null) {
             _send(peer, 'device_changed', {
               'deviceName': runtime._deviceName!,
-              'deviceEpoch': peer.routeEpoch,
+              'deviceEpoch': runtime.targetId == null
+                  ? runtime._usbGeneration
+                  : peer.routeEpoch,
               'selectedDevice': runtime.targetId,
             });
           }
@@ -195,7 +375,7 @@ class HostServer extends ChangeNotifier {
     peer.owner = target;
     target._sessions.add(peer);
     _send(peer, 'device_changing', {'deviceEpoch': peer.routeEpoch});
-    await old.analyzer.stop(peer);
+    await old._analyzerOperation(() => old.analyzer.stop(peer));
     if (!identical(old, target) && old._sessions.isEmpty) {
       old._resetDeviceState();
     }
@@ -430,6 +610,11 @@ class HostServer extends ChangeNotifier {
   static const pollInterval = Duration(milliseconds: 100);
   static const pollCycle = Duration(milliseconds: 10000);
   static const pollPause = Duration(milliseconds: 1300);
+  // A new connection needs its first status within five seconds, rather than
+  // waiting for the normal ten-second status window. Keep steady-state/Linux
+  // polling cadence unchanged once that status has arrived.
+  static const initialPollCycle = Duration(seconds: 3);
+  static const fullResponseWindow = Duration(milliseconds: 900);
   Timer? _pollTimer;
   int? _deviceModel;
   // Only device readbacks belong in the snapshot; client writes and preset
@@ -439,6 +624,9 @@ class HostServer extends ChangeNotifier {
   Uint8List? _stateStatus;
   Duration _lastDeviceRx = Duration.zero, _lastPoll = Duration.zero;
   Duration _pollEpoch = Duration.zero;
+  Duration? _firstSettingsRequest;
+  bool _initialResponseFinished = false;
+  final Set<int> _initialProbeModels = {};
 
   /// Eine Abfrage beantwortet das Gerät mit mehreren Nachrichten (Ausgänge
   /// zuerst, EQ und weitere Werte danach). Eine neue Anfrage vor dem Ende
@@ -459,8 +647,12 @@ class HostServer extends ChangeNotifier {
     Duration lastRx,
     Duration lastPoll, {
     bool waitForFull = true,
+    bool initial = false,
+    bool protectResponse = false,
+    Duration responseWindow = fullResponseWindow,
   }) =>
-      pollActiveAt(now) &&
+      pollActiveAt(now, initial: initial) &&
+      (!protectResponse || now - lastPoll >= responseWindow) &&
       now - lastPoll >= pollInterval &&
       (!waitForFull || now - lastRx >= quietBeforePoll);
   String status = 'Bereit';
@@ -519,9 +711,11 @@ class HostServer extends ChangeNotifier {
   }
 
   /// Abfragefenster: am Ende jedes Zyklus eine Pause für die Statusmeldung.
-  static bool pollActiveAt(Duration elapsed) =>
-      elapsed.inMilliseconds % pollCycle.inMilliseconds <
-      pollCycle.inMilliseconds - pollPause.inMilliseconds;
+  static bool pollActiveAt(Duration elapsed, {bool initial = false}) {
+    final cycle = initial ? initialPollCycle : pollCycle;
+    return elapsed.inMilliseconds % cycle.inMilliseconds <
+        cycle.inMilliseconds - pollPause.inMilliseconds;
+  }
 
   void _ensureSessionRuntime() {
     _rx ??= midi.packets.listen(
@@ -532,6 +726,12 @@ class HostServer extends ChangeNotifier {
         switch (message) {
           case Adi2ParamsMessage(:final params)
               when bytes[5] == Adi2Cmd.paramsToRemote:
+            // Start at the request that actually reached the device, not an
+            // unanswered model probe. Protect this response only once.
+            if (_specificRequest == null &&
+                params.any((p) => p.address < Adi2Addr.presetEqL)) {
+              _firstSettingsRequest ??= _lastPoll;
+            }
             for (final p in params) {
               if (p.address < Adi2Addr.presetEqL) _stateParams[p.key] = p;
             }
@@ -543,6 +743,7 @@ class HostServer extends ChangeNotifier {
           default:
             break;
         }
+        _observeAudio();
         _lastDeviceRx = _clock.elapsed;
         filter.observe(bytes);
         final payload = {'data': base64Encode(bytes)};
@@ -593,6 +794,7 @@ class HostServer extends ChangeNotifier {
   static const presetQuiet = Duration(milliseconds: 250);
 
   void _sendDeviceState(_Peer peer) {
+    _sendLinked(peer);
     if (!_usbOpen || peer.owner != this || !devicePresent) return;
     final model = _deviceModel;
     var sent = 0;
@@ -641,6 +843,12 @@ class HostServer extends ChangeNotifier {
     if (!_usbOpen || !_sessions.any((p) => p.envelope != null)) return;
     final now = _clock.elapsed;
     final specific = _specificRequest != null;
+    // Let the first full response finish, then leave enough silence for its
+    // status. An optional preset/name read would also restart that status
+    // timer. Receiving status ends that protection immediately.
+    final initialWindow = fullResponseWindow + pollPause;
+    final initialResponse =
+        !_initialResponseFinished && _firstSettingsRequest != null;
     if (specific &&
         (now - _lastPoll < presetQuiet || now - _lastDeviceRx < presetQuiet)) {
       return;
@@ -650,11 +858,26 @@ class HostServer extends ChangeNotifier {
       _lastDeviceRx - _pollEpoch,
       _lastPoll - _pollEpoch,
       waitForFull: specific || _requests.isNotEmpty || _quick == 0,
+      // Once a response is known, its one-off quiet window supplies the
+      // startup status pause. Do not stack a three-second cycle on top of it.
+      initial:
+          _stateStatus == null &&
+          _firstSettingsRequest == null &&
+          !_initialResponseFinished,
+      protectResponse:
+          initialResponse &&
+          _stateStatus == null &&
+          now - _firstSettingsRequest! < initialWindow,
+      responseWindow: initialWindow,
     )) {
       return;
     }
     Uint8List bytes;
-    if (_requests.isNotEmpty) {
+    // A client may queue preset/name reads immediately after opening. Its
+    // first live settings response must precede that optional background work.
+    if (_requests.isNotEmpty &&
+        !initialResponse &&
+        (_stateParams.isNotEmpty || _probeModels.isEmpty)) {
       final key = _requests.keys.first;
       bytes = _requests.remove(key)!;
       _specificRequest = bytes;
@@ -665,6 +888,15 @@ class HostServer extends ChangeNotifier {
           _deviceModel ??
           (models.isEmpty ? null : models[_probeIndex++ % models.length]);
       if (model == null) return;
+      // Startup protection is for the first answer, not for a late reply in
+      // an already running quick/full cycle. Unanswered probes of other
+      // models do not consume it.
+      if (_firstSettingsRequest == null && !_initialProbeModels.add(model)) {
+        _initialResponseFinished = true;
+      }
+      // Resume with live settings before queued presets so a client joining
+      // during startup receives its first readback within the same budget.
+      if (initialResponse) _initialResponseFinished = true;
       bytes = buildRequestAll(model);
       _specificRequest = null;
       _quick = (_quick + 1) % (quickPolls + 1);
@@ -678,6 +910,9 @@ class HostServer extends ChangeNotifier {
   /// durchlaufen lassen. Das Gerät bleibt die Quelle: Andere Clients sehen
   /// die Änderung erst, wenn das Gerät sie meldet.
   void _pollAfterWrite() {
+    // The write already interrupts the initial response. Its immediate
+    // readback must use the normal quick/full cadence, even without status.
+    _initialResponseFinished = true;
     if (_specificRequest != null || _requests.isNotEmpty) return;
     _quick = quickPolls;
     final now = _clock.elapsed;
@@ -700,6 +935,9 @@ class HostServer extends ChangeNotifier {
     _specificRequest = null;
     _lastDeviceRx = _lastPoll = _clock.elapsed;
     _pollEpoch = _lastPoll;
+    _firstSettingsRequest = null;
+    _initialResponseFinished = false;
+    _initialProbeModels.clear();
     _quick = 0;
   }
 
@@ -779,6 +1017,29 @@ class HostServer extends ChangeNotifier {
         }
         final data = peer.envelope!.open(message);
         switch (data['type']) {
+          case 'linux_audio_set':
+            final audio = _root.audioRate;
+            if (audio != null &&
+                peer.loopback &&
+                pairing.devices[peer.deviceId]?.local == true) {
+              // Not awaited: checking the result needs a running recording,
+              // and this peer's request to start it arrives after this one.
+              unawaited(
+                audio.configure(
+                  deviceId: targetId,
+                  deviceName: _deviceName,
+                  rate: data['rate'] is int ? data['rate'] as int : null,
+                  follow: data['follow'] is bool
+                      ? data['follow'] as bool
+                      : null,
+                  confirmed: data['confirmed'] == true,
+                  reset: data['reset'] == true,
+                  revision: data['revision'] is int
+                      ? data['revision'] as int
+                      : null,
+                ),
+              );
+            }
           case 'select_device':
             if (peer.supportsDeviceSelection) {
               await _root._selectDevice(peer, data['targetDevice']);
@@ -791,6 +1052,22 @@ class HostServer extends ChangeNotifier {
               _sendDeviceState(peer);
             }
 
+          case 'set_volume_link':
+            final address = data['address'];
+            if (!_switchingDevice) {
+              if (const [3, 6, 9].contains(address) &&
+                  data['on'] is bool &&
+                  (targetId == null ||
+                      data['deviceEpoch'] == peer.routeEpoch)) {
+                data['on'] == true
+                    ? linkedOutputs.add(address as int)
+                    : linkedOutputs.remove(address);
+                await _saveLinked();
+                for (final client in _sessions.toList()) {
+                  if (client.envelope != null) _sendLinked(client);
+                }
+              }
+            }
           case 'heartbeat':
             peer.lastHeartbeat = _clock.elapsed;
             if (_usbOpen && !_switchingDevice) filter.heartbeat(peer);
@@ -813,42 +1090,45 @@ class HostServer extends ChangeNotifier {
           case 'analyzer_start':
             final analyzerEpoch = peer.routeEpoch;
             unawaited(
-              analyzer.start(
-                peer,
-                hostAnalyzerResolution(data['bandResolution']),
-                (type, payload) {
-                  if (peer.owner == this &&
-                      _sessions.contains(peer) &&
-                      (targetId == null || peer.routeEpoch == analyzerEpoch)) {
-                    _send(peer, type, {
-                      ...payload,
-                      if (targetId != null) 'deviceEpoch': analyzerEpoch,
-                    });
-                  }
-                },
-                version:
-                    negotiateHostAnalyzerVersion(data['analyzerVersion']) == 2
-                    ? 2
-                    : 1,
-                bars: data['bars'] == true,
-                minFrequency: data['minHz'] == 16 ? 16 : 20,
-                dcBand: data['dcBand'] == true,
-                sourcePair:
-                    data['sourcePair'] is int &&
-                        (data['sourcePair'] as int) >= 0 &&
-                        (data['sourcePair'] as int) < 4
-                    ? data['sourcePair'] as int
-                    : 0,
-                levelsOnly: data['levelsOnly'] == true,
-                fps:
-                    hostHasInterface &&
-                        pairing.devices[peer.deviceId]?.local == true
-                    ? (data['fps'] == 60 ? 60 : 30)
-                    : null,
+              _analyzerOperation(
+                () => analyzer.start(
+                  peer,
+                  hostAnalyzerResolution(data['bandResolution']),
+                  (type, payload) {
+                    if (peer.owner == this &&
+                        _sessions.contains(peer) &&
+                        (targetId == null ||
+                            peer.routeEpoch == analyzerEpoch)) {
+                      _send(peer, type, {
+                        ...payload,
+                        if (targetId != null) 'deviceEpoch': analyzerEpoch,
+                      });
+                    }
+                  },
+                  version:
+                      negotiateHostAnalyzerVersion(data['analyzerVersion']) == 2
+                      ? 2
+                      : 1,
+                  bars: data['bars'] == true,
+                  minFrequency: data['minHz'] == 16 ? 16 : 20,
+                  dcBand: data['dcBand'] == true,
+                  sourcePair:
+                      data['sourcePair'] is int &&
+                          (data['sourcePair'] as int) >= 0 &&
+                          (data['sourcePair'] as int) < 4
+                      ? data['sourcePair'] as int
+                      : 0,
+                  levelsOnly: data['levelsOnly'] == true,
+                  fps:
+                      hostHasInterface &&
+                          pairing.devices[peer.deviceId]?.local == true
+                      ? (data['fps'] == 60 ? 60 : 30)
+                      : null,
+                ),
               ),
             );
           case 'analyzer_stop':
-            await analyzer.stop(peer);
+            await _analyzerOperation(() => analyzer.stop(peer));
             if (data['requestId'] case final int request) {
               _send(peer, 'analyzer_stopped', {'requestId': request});
             }
@@ -991,7 +1271,7 @@ class HostServer extends ChangeNotifier {
         runtime.status = type == 'usb_missing'
             ? 'Kein ADI-2 gefunden'
             : 'USB-MIDI belegt';
-        if (!peer.supportsDeviceSelection || !_multipleDevices) {
+        if (type != 'usb_missing' || !peer.supportsDeviceSelection) {
           _send(peer, type);
           _drop(peer);
           notifyListeners();
@@ -1014,6 +1294,7 @@ class HostServer extends ChangeNotifier {
         'analyzerVersion': hostAnalyzerVersion,
         'playerVersion': peer.browser ? 0 : hostPlayerVersion,
         'midiResultVersion': 1,
+        'volumeLinkVersion': 1,
         if (_root.targetId != null) 'deviceStateVersion': 1,
         'alive': true,
         'analyzerPlatform': Platform.operatingSystem,
@@ -1027,7 +1308,14 @@ class HostServer extends ChangeNotifier {
         incoming: 'client',
       );
       peer.authenticatedAt = _clock.elapsed;
-      status = 'Clients verbunden';
+      await runtime._loadLinked();
+      if (!peer.active) return;
+      runtime._sendLinked(peer);
+      if (_root.audioRate != null && peer.loopback && device.local) {
+        _send(peer, 'linux_audio', _root.audioRate!.state);
+      }
+      if (!runtime._usbOpen) runtime._deviceMissing(peer);
+      status = runtime._usbOpen ? 'Clients verbunden' : runtime.status;
       notifyListeners();
     } catch (error) {
       HostLog.write('Client ${peer.clientName ?? '?'} getrennt: $error');
@@ -1040,6 +1328,16 @@ class HostServer extends ChangeNotifier {
     String type, [
     Map<String, dynamic> payload = const {},
   ]) {
+    if (type.startsWith('analyzer_')) {
+      // Validate optional audio data before entering the session transport.
+      // A capture/encoding fault must not discard the MIDI connection.
+      try {
+        jsonEncode(payload);
+      } catch (error) {
+        HostLog.write('Analyzer-Nachricht verworfen (${error.runtimeType})');
+        return false;
+      }
+    }
     try {
       final owner = peer.owner;
       peer.send(type, {
@@ -1052,8 +1350,11 @@ class HostServer extends ChangeNotifier {
         },
       });
       return true;
-    } catch (_) {
+    } catch (error) {
       // Ein bereits schließender Socket darf den Broadcast nicht unterbrechen.
+      HostLog.write(
+        'Client-Verbindung verloren: Sendefehler (${error.runtimeType})',
+      );
       _drop(peer);
       return false;
     }
@@ -1071,7 +1372,7 @@ class HostServer extends ChangeNotifier {
     if (!_sessions.remove(peer)) return;
     filter.release(peer);
     player.unsubscribe(peer);
-    unawaited(analyzer.stop(peer));
+    unawaited(_analyzerOperation(() => analyzer.stop(peer)));
     if (_sessions.isEmpty) {
       _resetDeviceState();
       if (status == 'Clients verbunden') status = 'Bereit';
@@ -1094,16 +1395,18 @@ class HostServer extends ChangeNotifier {
     _usbGeneration++;
     _resetDeviceState();
     _usbOpen = false;
+    final lostName = _deviceName;
     _deviceName = null;
+    unawaited(
+      _root.audioRate?.detached(lostName ?? targetLabel, deviceId: targetId),
+    );
     status = 'Kein ADI-2 gefunden';
     _usbWork = _usbWork.catchError((Object _) {}).then((_) => midi.close());
     devicePresent = false;
     for (final peer in _sessions.toList()) {
-      if (peer.envelope != null &&
-          peer.supportsDeviceSelection &&
-          _multipleDevices) {
+      if (peer.envelope != null && peer.supportsDeviceSelection) {
         _deviceMissing(peer);
-        unawaited(analyzer.stop(peer));
+        unawaited(_analyzerOperation(() => analyzer.stop(peer)));
       } else {
         _send(peer, 'usb_missing');
         _drop(peer);
@@ -1133,6 +1436,10 @@ class HostServer extends ChangeNotifier {
 
   Future<void> stop() async {
     _stopping = true;
+    if (_parent == null) {
+      await audioRate?.shutdown();
+      audioRate?.removeListener(_audioChanged);
+    }
     _deviceNotice?.cancel();
     await _browserWork.catchError((Object _) {});
     await _browserAccess?.stop();

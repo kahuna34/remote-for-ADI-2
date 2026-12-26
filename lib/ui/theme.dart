@@ -115,6 +115,9 @@ ThemeData buildTheme() {
   final desktop = hostHasInterface && AppSettings.instance.desktopDesign;
   final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(6));
   final base = ThemeData(colorScheme: scheme, useMaterial3: true);
+  // Compact uses Material's non-inheriting labelLarge for these buttons.
+  // Match it so AnimatedTheme can fade the desktop override back to null.
+  final desktopButtonTextStyle = dts(13).copyWith(inherit: false);
   return base.copyWith(
     scaffoldBackgroundColor: Palette.bg,
     textTheme: base.textTheme.apply(
@@ -127,12 +130,18 @@ ThemeData buildTheme() {
         : base.iconButtonTheme,
     outlinedButtonTheme: desktop
         ? OutlinedButtonThemeData(
-            style: OutlinedButton.styleFrom(shape: shape, textStyle: dts(13)),
+            style: OutlinedButton.styleFrom(
+              shape: shape,
+              textStyle: desktopButtonTextStyle,
+            ),
           )
         : base.outlinedButtonTheme,
     elevatedButtonTheme: desktop
         ? ElevatedButtonThemeData(
-            style: ElevatedButton.styleFrom(shape: shape, textStyle: dts(13)),
+            style: ElevatedButton.styleFrom(
+              shape: shape,
+              textStyle: desktopButtonTextStyle,
+            ),
           )
         : base.elevatedButtonTheme,
     segmentedButtonTheme: desktop

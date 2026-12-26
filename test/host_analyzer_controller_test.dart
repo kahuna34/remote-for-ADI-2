@@ -59,6 +59,25 @@ class _HostDevice extends Adi2Controller {
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  test('Round 70: host topology reset retries capture after an error on the same route', () async {
+    final host = AnalyzerTestHost();
+    final c = AnalyzerController(host: host);
+    await c.setActive(true);
+    host.analyzerEvents.add({
+      'type': 'analyzer_error',
+      'code': 'analyzer_no_input',
+    });
+    await Future<void>.delayed(Duration.zero);
+    host.analyzerRevision++;
+    host.changed();
+    await Future<void>.delayed(Duration.zero);
+    expect(host.sent.where((e) => e.$1 == 'analyzer_start'), hasLength(2));
+    await c.setActive(false);
+    c.dispose();
+    await c.setActive(false);
+    host.dispose();
+  });
+
   test(
     'queued host changes skip superseded hosts before subscribing',
     () async {
@@ -177,6 +196,7 @@ void main() {
       TargetPlatform.macOS,
       TargetPlatform.windows,
     }),
+    timeout: const Timeout(Duration(seconds: 10)),
   );
 
   testWidgets(
@@ -192,6 +212,7 @@ void main() {
       c.dispose();
       host.dispose();
     },
+    timeout: const Timeout(Duration(seconds: 10)),
   );
 
   testWidgets(
@@ -232,6 +253,54 @@ void main() {
       c.dispose();
       device.dispose();
     },
+    timeout: const Timeout(Duration(seconds: 10)),
+  );
+
+  testWidgets(
+    'Binding live capture metadata during mount notifies device views after build',
+    (tester) async {
+      final host = AnalyzerTestHost();
+      final device = _HostDevice(host);
+      final c = AnalyzerController(host: host);
+      await c.setActive(true);
+      host.analyzerEvents.add({
+        ...encodeHostAnalyzerFrame(transportFrame(48000, c.bandResolution)),
+        'channels': 6,
+      });
+      expect(c.hasCaptureLayout, isTrue);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                ListenableBuilder(
+                  listenable: device,
+                  builder: (_, _) => Text('${device.usbMultichannel}'),
+                ),
+                SizedBox(
+                  height: 300,
+                  child: AnalyzerPanel(controller: c, deviceController: device),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(device.usbMultichannel, isTrue);
+      expect(c.frame, isNotNull);
+      expect(
+        host.sent.where((call) => call.$1 == 'analyzer_start'),
+        hasLength(1),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await c.setActive(false);
+      c.dispose();
+      await c.setActive(false);
+      device.dispose();
+    },
+    timeout: const Timeout(Duration(seconds: 10)),
   );
 
   for (final platform in ['macos', 'windows', 'linux']) {
@@ -288,6 +357,7 @@ void main() {
           host.dispose();
           expect(tester.takeException(), isNull);
         },
+        timeout: const Timeout(Duration(seconds: 10)),
       );
     }
   }
@@ -323,6 +393,7 @@ void main() {
       c.dispose();
       host.dispose();
     },
+    timeout: const Timeout(Duration(seconds: 10)),
   );
 
   testWidgets(
@@ -376,6 +447,7 @@ void main() {
       c.dispose();
       host.dispose();
     },
+    timeout: const Timeout(Duration(seconds: 10)),
   );
 
   testWidgets(
@@ -481,6 +553,7 @@ void main() {
       c.dispose();
       host.dispose();
     },
+    timeout: const Timeout(Duration(seconds: 10)),
   );
 
   testWidgets(
@@ -544,6 +617,7 @@ void main() {
       c.dispose();
       host.dispose();
     },
+    timeout: const Timeout(Duration(seconds: 10)),
   );
 
   test(
@@ -652,6 +726,7 @@ void main() {
       device.dispose();
       AppLang.instance.language = language;
     },
+    timeout: const Timeout(Duration(seconds: 10)),
   );
 
   testWidgets(
@@ -710,5 +785,6 @@ void main() {
       c.dispose();
       device.dispose();
     },
+    timeout: const Timeout(Duration(seconds: 10)),
   );
 }

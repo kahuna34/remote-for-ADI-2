@@ -54,9 +54,20 @@ Future<WebSocket> _connectHostSocket(Uri uri) => WebSocket.connect(
 /// Abriss verwirft die gesamte Sitzung. Die nächste Verbindung verlangt
 /// einen neuen Challenge-Response und einen neuen Geräteabgleich im Controller.
 class HostClient extends ChangeNotifier {
-  HostClient({HostSocketConnector? connectSocket})
+  HostClient({HostSocketConnector? connectSocket, this.connectionLog})
     : _connectSocket = connectSocket ?? _connectHostSocket;
   final HostSocketConnector _connectSocket;
+  final void Function(String)? connectionLog;
+
+  /// Fixed diagnostic events only; never include frames, keys or credentials.
+  void logConnectionEvent(String event) {
+    try {
+      connectionLog?.call(event);
+    } catch (_) {
+      // Diagnostics must never affect the transport.
+    }
+  }
+
   final packets = StreamController<Uint8List>.broadcast(sync: true);
   final midiResults = StreamController<HostMidiResult>.broadcast(sync: true);
   bool midiResultsAvailable = false;
@@ -111,6 +122,7 @@ class HostClient extends ChangeNotifier {
     }
   }
 
+  Map<String, dynamic>? linuxAudio;
   bool analyzerAvailable = false;
   int analyzerVersion = 0;
   String? analyzerPlatform;
@@ -164,6 +176,7 @@ class HostClient extends ChangeNotifier {
         !devices.any((d) => d.id == id && d.connected)) {
       return;
     }
+    linkedOutputs = null;
     selectedDevice = id;
     unawaited(_rememberDevice(id));
     deviceRevision++;
@@ -229,7 +242,16 @@ class HostClient extends ChangeNotifier {
     }
   }
 
+  Set<int>? linkedOutputs;
+  bool volumeLinkAvailable = false;
   int deviceRevision = 0;
+  int analyzerRevision = 0;
+
+  void setVolumeLinked(int address, bool on) => send('set_volume_link', {
+    'address': address,
+    'on': on,
+    'deviceEpoch': _deviceEpoch,
+  });
   int? _deviceEpoch;
   (String, int)? _lastDevice;
   bool _recordDeviceEpoch(String hostId, int? epoch) {
@@ -322,7 +344,14 @@ class HostClient extends ChangeNotifier {
             final message = decodeHostMessage(frame);
             if (_envelope != null) {
               final data = _envelope!.open(message);
-              if (data['type'] == 'device_missing') {
+              if (data['type'] == 'linux_audio') {
+                linuxAudio = Map<String, dynamic>.from(data)..remove('type');
+                notifyListeners();
+              }
+              if (data['type'] == 'device_missing' ||
+                  data['type'] == 'usb_missing') {
+                if (_deviceConnected == false) return;
+                logConnectionEvent('Am Host wurde kein ADI-2 gefunden');
                 _deviceConnected = false;
                 deviceChanging = false;
                 deviceName = null;
@@ -337,6 +366,10 @@ class HostClient extends ChangeNotifier {
               }
               if (data['type'] == 'device_changing' ||
                   data['type'] == 'device_changed') {
+                if (data['type'] == 'device_changed' &&
+                    _deviceConnected == false) {
+                  logConnectionEvent('ADI-2 am Host verbunden');
+                }
                 _readDevices(data);
                 deviceChanging =
                     data['type'] == 'device_changing' ||
@@ -365,6 +398,11 @@ class HostClient extends ChangeNotifier {
                   debugPrint('Player-Status verworfen: $e');
                 }
               }
+              if (data['type'] == 'analyzer_reset' &&
+                  _isCurrentDeviceData(data)) {
+                analyzerRevision++;
+                notifyListeners();
+              }
               if (data['type'] == 'analyzer_stopped') {
                 _analyzerStops.remove(data['requestId'])?.complete();
               }
@@ -378,15 +416,21 @@ class HostClient extends ChangeNotifier {
                   analyzerEvents.add(data);
                 }
               }
+              if (data['type'] == 'volume_link' && _isCurrentDeviceData(data)) {
+                final outputs = data['outputs'];
+                if (outputs is List &&
+                    outputs.every((a) => const [3, 6, 9].contains(a))) {
+                  linkedOutputs = outputs.cast<int>().toSet();
+                  notifyListeners();
+                }
+              }
               if (data['type'] == 'midi' && _isCurrentDeviceData(data)) {
                 packets.add(decodeMidi(data['data']));
               }
               if (data['type'] == 'midi_result') {
                 midiResults.add(HostMidiResult.decode(data));
               }
-              if (data['type'] == 'usb_missing' ||
-                  data['type'] == 'usb_busy' ||
-                  data['type'] == 'revoked') {
+              if (data['type'] == 'usb_busy' || data['type'] == 'revoked') {
                 throw FormatException('${data['type']}');
               }
             } else if (message['type'] == 'hello') {
@@ -428,7 +472,9 @@ class HostClient extends ChangeNotifier {
               }
               _readDevices(message);
               _deviceConnected = message['deviceConnected'] != false;
-              deviceName = message['deviceName'] as String;
+              deviceName = _deviceConnected == false
+                  ? null
+                  : message['deviceName'] as String;
               _deviceEpoch = message['deviceEpoch'] as int?;
               // A switch during a network outage must also clear the old
               // controller, even if both devices have the same port name.
@@ -437,6 +483,7 @@ class HostClient extends ChangeNotifier {
               }
               deviceChanging = false;
               midiResultsAvailable = message['midiResultVersion'] == 1;
+              volumeLinkAvailable = message['volumeLinkVersion'] == 1;
               _deviceStateAvailable = message['deviceStateVersion'] == 1;
               analyzerVersion = negotiateHostAnalyzerVersion(
                 message['analyzerVersion'],
@@ -458,6 +505,10 @@ class HostClient extends ChangeNotifier {
               _startHeartbeat();
               _startSilenceWatch(message['alive'] == true);
               ready.complete();
+              logConnectionEvent('Verbunden');
+              if (_deviceConnected == false) {
+                logConnectionEvent('Am Host wurde kein ADI-2 gefunden');
+              }
               notifyListeners();
               _requestDeviceState();
             } else {
@@ -465,7 +516,7 @@ class HostClient extends ChangeNotifier {
             }
           } catch (e) {
             if (!ready.isCompleted) ready.completeError(e);
-            _lost(e.toString());
+            _lost(e.toString(), cause: 'Nachrichtenfehler');
           }
         },
         onDone: () {
@@ -481,7 +532,7 @@ class HostClient extends ChangeNotifier {
         onError: (Object e) {
           if (generation != _generation) return;
           if (!ready.isCompleted) ready.completeError(e);
-          _lost(e.toString());
+          _lost(e.toString(), cause: 'Socketfehler');
         },
       );
       await ready.future.timeout(const Duration(seconds: 8));
@@ -517,7 +568,7 @@ class HostClient extends ChangeNotifier {
         return;
       }
       if (_lastReceived.elapsed >= hostSilenceTimeout) {
-        _lost('Host antwortet nicht');
+        _lost('Host antwortet nicht', cause: 'keine Lebenszeichen');
       }
     });
   }
@@ -575,7 +626,7 @@ class HostClient extends ChangeNotifier {
     try {
       socket.add(envelope.seal(type, payload));
     } catch (error) {
-      _lost(error.toString());
+      _lost(error.toString(), cause: 'Sendefehler');
     }
   }
 
@@ -587,9 +638,10 @@ class HostClient extends ChangeNotifier {
     });
   }
 
-  void _lost(String why) {
+  void _lost(String why, {String cause = 'Socket geschlossen'}) {
     // Im Logcat sichtbar (auch Release), damit Abbrüche nachvollziehbar sind.
     debugPrint('Host-Verbindung verloren: $why');
+    logConnectionEvent('Verbindung verloren ($cause)');
     error = why;
     _disconnect(preservePresentation: true);
     if (!reconnecting) _clearPlayer();
@@ -621,9 +673,12 @@ class HostClient extends ChangeNotifier {
       done.completeError(StateError('Analyzer connection closed'));
     }
     _analyzerStops.clear();
+    linuxAudio = null;
     _deviceConnected = null;
     deviceName = null;
     devices = const [];
+    linkedOutputs = null;
+    volumeLinkAvailable = false;
     _hasDeviceList = false;
     _deviceStateAvailable = false;
     _routeDevice = null;

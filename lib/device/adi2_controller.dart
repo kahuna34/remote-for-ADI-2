@@ -186,6 +186,9 @@ class Adi2Controller extends ChangeNotifier {
   StreamSubscription<HostMidiResult>? _hostTx;
   final Map<int, int> _hostVolumeGoals = {};
   Timer? _hostRetry;
+  Timer? _desktopReconnect;
+  int _desktopReconnectStep = 0;
+  bool _desktopReconnectEnabled = false;
   bool _hostConnecting = false;
   int _hostAttempt = 0, _hostChoice = 0;
   bool _hostForeground = true;
@@ -268,13 +271,45 @@ class Adi2Controller extends ChangeNotifier {
   }
 
   void setHostForeground(bool foreground) {
-    _hostForeground = foreground;
-    host.setForeground(foreground);
+    // Desktop sessions belong to the host process even with a hidden window.
+    _hostForeground = embeddedHost || foreground;
+    host.setForeground(_hostForeground);
     if (!foreground) {
       stopAllVolumeRamps();
-      if (hostReconnecting) disconnect();
+      if (!embeddedHost && hostReconnecting) disconnect();
     }
-    if (foreground && (device == null || _viaHost)) unawaited(_autoConnect());
+    if (_hostForeground && (device == null || _viaHost)) {
+      unawaited(_autoConnect());
+    }
+  }
+
+  void _scheduleDesktopReconnect() {
+    if (!embeddedHost ||
+        !_desktopReconnectEnabled ||
+        _disposed ||
+        offline ||
+        hostPaused ||
+        host.connected ||
+        _hostConnecting ||
+        (_windowHost == null && desktopSelection?.current == null) ||
+        _desktopReconnect != null) {
+      return;
+    }
+    final delay = Duration(
+      milliseconds: (300 * (1 << _desktopReconnectStep)).clamp(300, 2000),
+    );
+    _desktopReconnect = Timer(delay, () async {
+      _desktopReconnect = null;
+      if (_disposed || offline || hostPaused || host.connected) return;
+      if (_desktopReconnectStep < 3) _desktopReconnectStep++;
+      try {
+        await _autoConnect();
+      } catch (_) {
+        host.logConnectionEvent('Verbindungsversuch fehlgeschlagen');
+      } finally {
+        _scheduleDesktopReconnect();
+      }
+    });
   }
 
   /// [automatic]: periodischer Neuversuch (nicht vom Nutzer ausgelöst).
@@ -283,7 +318,7 @@ class Adi2Controller extends ChangeNotifier {
     bool automatic = false,
     bool readOnlySync = false,
   }) async {
-    if (_disposed || offline || !hostAvailable) return;
+    if (_disposed || (offline && automatic) || !hostAvailable) return;
     if (_hostConnecting &&
         (!embeddedHost ||
             jsonEncode(_preferredHost?.toJson()) ==
@@ -322,6 +357,7 @@ class Adi2Controller extends ChangeNotifier {
       );
     }
     desktopSelection?.updateEndpoint(credentials);
+    if (offline) await _saveOffline();
     final attempt = ++_hostAttempt;
     final switching = _preferredHost?.host.id != credentials.host.id;
     if (embeddedHost && switching && _viaHost) {
@@ -348,6 +384,13 @@ class Adi2Controller extends ChangeNotifier {
                 jsonEncode(credentials.toJson());
     _preferredHost = credentials;
     _hostConnecting = true;
+    _desktopReconnectEnabled = true;
+    _desktopReconnect?.cancel();
+    _desktopReconnect = null;
+    if (!automatic) _desktopReconnectStep = 0;
+    host.logConnectionEvent(
+      'Verbindungsversuch${automatic ? ' (automatisch)' : ''}',
+    );
     if (!bridging) _reset();
     _passiveHostSession = passive;
     final session = _connectionSession;
@@ -369,7 +412,7 @@ class Adi2Controller extends ChangeNotifier {
       }
       if (!host.deviceConnected) {
         state = ConnState.waitingForDevice;
-        error = host.needsDeviceSelection ? null : tr('Getrennt');
+        error = null;
         notifyListeners();
         return;
       }
@@ -389,18 +432,32 @@ class Adi2Controller extends ChangeNotifier {
           !_disposed &&
           session == _connectionSession &&
           !hostReconnecting) {
+        // An exception after authentication must not leave a live transport
+        // behind a searching UI: auto-connect would otherwise skip it forever.
+        host.disconnect();
         _reset();
         error = hostErrorText(e.toString());
         state = ConnState.searching;
       }
     } finally {
       if (attempt == _hostAttempt) _hostConnecting = false;
+      if (host.connected) {
+        _desktopReconnectStep = 0;
+      } else {
+        host.logConnectionEvent('Verbindungsversuch fehlgeschlagen');
+        _scheduleDesktopReconnect();
+      }
       if (!_disposed) notifyListeners();
     }
   }
 
   int _hostDeviceRevision = 0;
   void _hostChanged() {
+    if (_viaHost && host.linkedOutputs != null) {
+      opts.linked
+        ..clear()
+        ..addAll(host.linkedOutputs!);
+    }
     if (_viaHost &&
         host.connected &&
         !_disposed &&
@@ -465,6 +522,7 @@ class Adi2Controller extends ChangeNotifier {
           state = ConnState.searching;
           error = hostErrorText('');
           notifyListeners();
+          _scheduleDesktopReconnect();
         });
         host.setReconnecting(true);
       } else {
@@ -473,6 +531,10 @@ class Adi2Controller extends ChangeNotifier {
         state = ConnState.searching;
       }
       notifyListeners();
+      if (embeddedHost) {
+        _scheduleDesktopReconnect();
+        return;
+      }
       Timer(const Duration(milliseconds: 300), () {
         if (!_disposed &&
             !offline &&
@@ -628,6 +690,22 @@ class Adi2Controller extends ChangeNotifier {
   Future<void>? _daFilterProbe;
   bool _disposed = false;
   final Map<int, String> names = {}; // Slot -> Name (EQ-Presets, Setups)
+
+  final demoDevices = <String, (Adi2Variant, String)>{};
+  String? get selectedDemoDevice =>
+      offline ? 'demo:${_offlineVariant?.name}' : null;
+
+  Future<void> selectDemoDevice(String id) async {
+    final demo = demoDevices[id];
+    if (demo != null) await startOffline(demo.$1, label: demo.$2);
+  }
+
+  /// Remove only the chooser entry; keep all saved offline preparation.
+  Future<void> removeDemoDevice(String id) async {
+    if (selectedDemoDevice == id) await leaveOffline();
+    demoDevices.remove(id);
+    notifyListeners();
+  }
 
   Adi2Variant? _offlineVariant;
   Timer? _offlineSave;
@@ -873,11 +951,34 @@ class Adi2Controller extends ChangeNotifier {
       _reportedOutputSourceDefinition.options!.elementAtOrNull(raw) !=
           'ADAT 3/4';
 
-  // Confirmed by the user on the device: Phones 1/2 always follows the
-  // Line Out source, including Dual Phones. Phones 3/4 keeps its DAC-mode rule.
+  // Pro Phones 1/2 shares the Line Out source, including Dual Phones.
+  // The physical DAC has independent sources; Pro Phones 3/4 follows in DAC mode.
   bool outputSourceFollowsLine(int address) =>
-      address == Adi2Addr.ph12 ||
+      address == Adi2Addr.ph12 && variant?.hasInput == true ||
       reportedBasicMode == 5 && address == Adi2Addr.ph34;
+
+  /// Only explicit, known non-USB readbacks warrant a playback hint. Auto is
+  /// deliberately left alone, even if its effective input can be resolved.
+  String? nonUsbOutputSource(int address) {
+    final v = variant;
+    if (v == null) return null;
+    if (outputSourceFollowsLine(address)) address = Adi2Addr.line;
+    final raw = value(address, OutIdx.source);
+    if (raw == null || raw < 0) return null;
+    final label = outputSourceDefinitionFor(address).options!
+        .elementAtOrNull(raw);
+    if (label == null ||
+        isUsbSource(
+          v,
+          raw,
+          phones: address != Adi2Addr.line,
+          ph34: address == Adi2Addr.ph34,
+          basicMode: reportedBasicMode,
+        )) {
+      return null;
+    }
+    return tr(label);
+  }
 
   // Pro models share the Line/Phones-1/2 converter, including Dual Phones.
   // DAC filters are stored independently for each output (device measurement).
@@ -924,7 +1025,7 @@ class Adi2Controller extends ChangeNotifier {
   }
 
   String formatOutputSource(int address, {int? raw}) {
-    if (address == Adi2Addr.ph12) {
+    if (address == Adi2Addr.ph12 && outputSourceFollowsLine(address)) {
       return value(Adi2Addr.line, OutIdx.source) == null
           ? tr('folgt Line Out')
           : trf('folgt Line Out → {source}', {
@@ -938,7 +1039,7 @@ class Adi2Controller extends ChangeNotifier {
           : trf('wie Line Out → {source}', {'source': tr(resolved)});
     }
     final selected = raw ?? value(address, OutIdx.source);
-    if (selected == null) return tr('wie Line');
+    if (selected == null) return variant?.isDac == true ? '—' : tr('wie Line');
     final label = _reportedOutputSourceDefinition.format(selected);
     if (variant?.hasInput == true &&
         address == Adi2Addr.ph34 &&
@@ -1185,15 +1286,17 @@ class Adi2Controller extends ChangeNotifier {
             .toList();
         hostPaused = false;
       }
-      _hostRetry ??= Timer.periodic(const Duration(seconds: 3), (_) {
-        if (!_disposed &&
-            !offline &&
-            _hostForeground &&
-            !_hostConnecting &&
-            (device == null || (_viaHost && !host.connected))) {
-          unawaited(_autoConnect());
-        }
-      });
+      if (!embeddedHost) {
+        _hostRetry ??= Timer.periodic(const Duration(seconds: 3), (_) {
+          if (!_disposed &&
+              !offline &&
+              _hostForeground &&
+              !_hostConnecting &&
+              (device == null || (_viaHost && !host.connected))) {
+            unawaited(_autoConnect());
+          }
+        });
+      }
     }
     if (kIsWeb) {
       try {
@@ -1218,7 +1321,7 @@ class Adi2Controller extends ChangeNotifier {
       // ALSA setup notifications differ between systems. Poll even with an
       // open port so unplugging is detected without a setup event.
       _hostRetry ??= Timer.periodic(const Duration(seconds: 3), (_) {
-        if (!_disposed && !offline && _hostForeground) {
+        if (!_disposed && _hostForeground) {
           unawaited(_autoConnect());
         }
       });
@@ -1330,6 +1433,7 @@ class Adi2Controller extends ChangeNotifier {
 
   Future<void> connect(MidiDevice d) async {
     if (kIsWeb || embeddedHost) return;
+    if (offline) await _saveOffline();
     if (_viaHost) {
       _viaHost = false;
       host.disconnect();
@@ -1411,6 +1515,10 @@ class Adi2Controller extends ChangeNotifier {
   }
 
   void disconnect() {
+    _desktopReconnectEnabled = false;
+    _desktopReconnect?.cancel();
+    _desktopReconnect = null;
+    _desktopReconnectStep = 0;
     if (_viaHost) {
       _viaHost = false;
       host.disconnect();
@@ -1521,6 +1629,13 @@ class Adi2Controller extends ChangeNotifier {
         _paramsMessages++;
         if (hostReconnecting) _hostGotParams = true;
         analyzerSelfTestReadbacks.add(params);
+        if (params.any(
+          (p) =>
+              p.address == Adi2Addr.device && p.index == DevIdx.doToggleOutputs,
+        )) {
+          stopAllVolumeRamps();
+          _scheduleReadback();
+        }
         for (final p in params) {
           if (_isStaleVolumeReadback(p) || _isStaleOwnWrite(p)) continue;
           final previousValue = _confirmedValues[p.key];
@@ -1569,13 +1684,35 @@ class Adi2Controller extends ChangeNotifier {
         if (names[slot] != name) changed = true;
         names[slot] = name;
       case Adi2StatusMessage(:final data):
-        final prev = status?.activeOutput;
+        final previous = status;
+        final prev = previous?.activeOutput;
         // Statusmeldungen kommen selten; Warteschritte (z. B. Selbsttest)
         // verlassen sich auf eine Benachrichtigung je Meldung.
         changed = true;
         status = Adi2Status(data);
         if (hostReconnecting) _hostGotStatus = true;
         _maybeSwitchOutput(prev, status!.activeOutput);
+        final next = status!;
+        if (previous != null &&
+            (prev != next.activeOutput ||
+                previous.activeLineOutput != next.activeLineOutput ||
+                previous.phones34Active != next.phones34Active)) {
+          // Physical VOLUME presses need not echo all volume/mute parameters.
+          stopAllVolumeRamps();
+          _lastSentVol.clear();
+          _lastVolSentAt.clear();
+          _ownWriteAt.clear();
+          if (variant?.isDac != true &&
+              outputToggleConfigured &&
+              AppSettings.instance.autoSwitchOutput) {
+            selectedOutput = next.phones34Active
+                ? Adi2Addr.ph34
+                : next.activeOutput == 1 && value(Adi2Addr.device, 8) == 1
+                ? Adi2Addr.ph12
+                : Adi2Addr.line;
+          }
+          _scheduleReadback();
+        }
     }
     if (hostReconnecting) _checkHostSync();
     _maybeProbeDaFilter();
@@ -1896,6 +2033,12 @@ class Adi2Controller extends ChangeNotifier {
 
   Future<void> setLinked(int address, bool on) async {
     if (hostReconnecting) return;
+    if (_viaHost && host.volumeLinkAvailable) {
+      if (host.connected && !host.deviceChanging) {
+        host.setVolumeLinked(address, on);
+      }
+      return;
+    }
     on ? opts.linked.add(address) : opts.linked.remove(address);
     notifyListeners();
     await _saveOptions();
@@ -1965,6 +2108,11 @@ class Adi2Controller extends ChangeNotifier {
       return;
     }
     opts = loaded;
+    if (_viaHost && host.volumeLinkAvailable) {
+      opts.linked
+        ..clear()
+        ..addAll(host.linkedOutputs ?? const <int>{});
+    }
     volGuard.rate = opts.rise.rate;
     _applyLimits(enforce: !_passiveHostSession);
   }
@@ -2718,6 +2866,7 @@ class Adi2Controller extends ChangeNotifier {
     _reset();
     _offlineVariant = v;
     _offlineLabel = label;
+    demoDevices['demo:${v.name}'] = (v, label ?? v.label);
     model = modelOf(v);
     _values.addAll(offlineDefaults(v));
     try {
@@ -2756,6 +2905,10 @@ class Adi2Controller extends ChangeNotifier {
     );
     await _loadOptions();
     notifyListeners();
+  }
+
+  Future<void> saveOfflineState() async {
+    if (offline) await _saveOffline();
   }
 
   /// Offline-Modus verlassen und wieder nach Geräten suchen.
@@ -3539,7 +3692,19 @@ class Adi2Controller extends ChangeNotifier {
     });
   }
 
-  void toggleOutputs() => set(Adi2Addr.device, DevIdx.doToggleOutputs, 0);
+  bool get outputToggleConfigured {
+    final v = variant;
+    if (v == null) return false;
+    return v.isDac
+        ? const {2, 3}.contains(value(Adi2Addr.device, 1))
+        : (value(Adi2Addr.device, 10) ?? 0) != 0;
+  }
+
+  void toggleOutputs() {
+    stopAllVolumeRamps();
+    set(Adi2Addr.device, DevIdx.doToggleOutputs, 0);
+    _scheduleReadback();
+  }
 
   @override
   void dispose() {
@@ -3547,6 +3712,7 @@ class Adi2Controller extends ChangeNotifier {
     _hostBridge?.cancel();
     _hostSync?.cancel();
     _hostRetry?.cancel();
+    _desktopReconnect?.cancel();
     hostDiscovery.dispose();
     _hostRx?.cancel();
     _hostTx?.cancel();

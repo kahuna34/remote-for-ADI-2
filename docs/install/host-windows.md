@@ -1,17 +1,17 @@
 # Install the host on Windows
 
-**Version: 1.4.0 (12)**
+**Version: 1.4.2 (14)**
 
 [Deutsch](de/host-windows.md) · [Back to downloads](../../README.md#download)
 
-**File:** `Remote-for-ADI-2-Host-Windows-Setup-1.4.0.exe` from the [download section](../../README.md#download).
+**File:** `Remote-for-ADI-2-Host-Windows-Setup-1.4.2.exe` from the [download section](../../README.md#download).
 **Requires:** Windows PC (64-bit) with the ADI-2 connected by USB; for Wi-Fi control, both devices must be on the same network.
 
 Remote for ADI-2 Host includes its own interface for controlling the ADI-2 on the computer and provides Wi-Fi control from a smartphone, tablet or another computer. For a direct USB connection to the phone, the app is enough.
 
 ## 1. Install
 
-1. Run **Remote-for-ADI-2-Host-Windows-Setup-1.4.0.exe**. It installs for your user account without administrator rights, adds **Remote for ADI-2 Host** to the Start menu and switches on **Start with Windows**.
+1. Run **Remote-for-ADI-2-Host-Windows-Setup-1.4.2.exe**. It installs for your user account without administrator rights, adds **Remote for ADI-2 Host** to the Start menu and switches on **Start with Windows**.
 2. If SmartScreen warns, choose **More info → Run anyway**.
 3. The icon appears in the notification area of the taskbar, possibly behind the arrow (^).
 4. Allow **Private networks** when Windows Firewall asks. If access was granted only for Public networks, open **Windows Security → Firewall & network protection → Allow an app through firewall** and check **Private** for **Remote for ADI-2 Host**.

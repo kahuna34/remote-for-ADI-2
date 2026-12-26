@@ -45,6 +45,10 @@ class HostMidiDevice {
 }
 
 class DesktopMidi implements HostMidiPort {
+  // Discovery must run even before any port is open (no setup subscription
+  // exists yet). USB enumeration may precede the CoreMIDI/WinMM port.
+  static const discoveryInterval = Duration(seconds: 1);
+  static const setupSettle = Duration(milliseconds: 250);
   DesktopMidi({
     MidiCommand? command,
     TargetPlatform? platform,
@@ -200,8 +204,18 @@ class DesktopMidi implements HostMidiPort {
       _setDevices(const []);
       return null;
     }
-    final candidates = await _candidates();
+    var candidates = await _candidates();
     if (generation != _generation) return _detectedName;
+    // CoreMIDI may publish a transient empty list during a property change.
+    // Require a settled second observation before invalidating an open port.
+    if (_platform == TargetPlatform.macOS &&
+        _device != null &&
+        !candidates.any((d) => d.id == _device!.id)) {
+      await Future<void>.delayed(setupSettle);
+      if (generation != _generation) return _detectedName;
+      candidates = await _candidates();
+      if (generation != _generation) return _detectedName;
+    }
     if (generation == _generation &&
         _device != null &&
         !candidates.any((d) => d.id == _device!.id)) {
@@ -224,7 +238,12 @@ class DesktopMidi implements HostMidiPort {
     // before filtering; unrelated generic MIDI ports are never candidates.
     final names = await _macPortNameQuery();
     return all
-        .where((d) => named.contains(d) || isAdi2Name(names[d.id] ?? ''))
+        .where(
+          (d) =>
+              d.id == _device?.id ||
+              named.contains(d) ||
+              isAdi2Name(names[d.id] ?? ''),
+        )
         .toList();
   }
 
@@ -303,12 +322,22 @@ class DesktopMidi implements HostMidiPort {
   Future<List<HostMidiDevice>> _describeDevices(
     List<MidiDevice> candidates,
   ) async {
-    final usb = _platform == TargetPlatform.macOS
-        ? await _macNameQuery()
-        : <String>[];
+    if (candidates.isEmpty) return const [];
     final native = _platform == TargetPlatform.macOS
-        ? await _macPortNameQuery()
+        ? Map<String, String>.of(await _macPortNameQuery())
         : <String, String>{};
+    // A live port ID still denotes the opened unit when CoreMIDI parent
+    // properties momentarily disappear. Keep its serial transport identity.
+    if (_selected != null &&
+        candidates.any((d) => d.id == _selected!.id) &&
+        _platform == TargetPlatform.macOS &&
+        !isAdi2Name(native[_selected!.id] ?? '')) {
+      native[_selected!.id] = _selected!.name;
+    }
+    final needsUsbName =
+        _platform == TargetPlatform.macOS &&
+        candidates.any((d) => _serial(native[d.id] ?? d.name) == null);
+    final usb = needsUsbName ? await _macNameQuery() : <String>[];
     final physical = <String>{};
     final ports = [
       for (final d in candidates)
@@ -645,6 +674,15 @@ class DesktopMidi implements HostMidiPort {
         final devices = await command.devices ?? [];
         if (generation != _generation) return;
         if (!devices.any((d) => d.id == target.id)) {
+          if (_platform == TargetPlatform.macOS) {
+            await Future<void>.delayed(setupSettle);
+            if (generation != _generation) return;
+            final settled = await command.devices ?? [];
+            if (generation != _generation ||
+                settled.any((d) => d.id == target.id)) {
+              return;
+            }
+          }
           await _lostDevice(generation);
         }
       } catch (error) {
@@ -667,7 +705,13 @@ class DesktopMidi implements HostMidiPort {
 
   Future<void> _lostDevice(int generation) async {
     if (generation != _generation) return;
+    final lostId = _device?.id;
     final closing = close(); // Invalidate callbacks before notifying clients.
+    // A concurrent detect() may still be in its settle delay. Its generation
+    // check must see the confirmed removal, not the previous device snapshot.
+    if (lostId != null) {
+      _setDevices(devices.where((d) => d.id != lostId).toList());
+    }
     onLost?.call();
     await closing;
   }

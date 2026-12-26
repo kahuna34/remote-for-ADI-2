@@ -22,7 +22,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform;
 
 import '../l10n/l10n.dart';
 import '../app_settings.dart';
@@ -60,6 +60,11 @@ class OutputInfo {
   final String name;
   final bool phones;
 }
+
+String _sourceHint(String source) => trf(
+  'Quelle ist {quelle}, nicht USB. Wiedergabe vom Computer ist an diesem Ausgang nicht zu hören.',
+  {'quelle': source},
+);
 
 List<OutputInfo> outputsFor(Adi2Variant v) => [
   OutputInfo(Adi2Addr.line, tr('Line Out'), false),
@@ -1339,17 +1344,10 @@ class _OutputsPageState extends State<OutputsPage> {
         clipBehavior: Clip.antiAlias,
         child: SizedBox(
           height: height,
-          child: _HostControlSlider(
+          child: HostBalanceControl(
             key: ValueKey((c, address, def.index)),
             raw: raw,
-            min: def.min,
-            max: def.max,
             enabled: !c.hostReconnecting,
-            label: tr('Balance'),
-            name: 'Balance',
-            format: formatBalance,
-            onSettings: () => c.set(address, def.index, 0),
-            onReset: () => c.set(address, def.index, 0),
             onWrite: (raw) => c.set(address, def.index, raw),
           ),
         ),
@@ -1572,6 +1570,7 @@ class _OutputsPageState extends State<OutputsPage> {
               outs.first
         : _current(outs);
     final a = o.address;
+    final nonUsbSource = c.nonUsbOutputSource(a);
 
     final volRaw = c.valueOr(a, OutIdx.volume, -100);
     final target = c.volumeTarget(a);
@@ -2120,14 +2119,20 @@ class _OutputsPageState extends State<OutputsPage> {
                     Expanded(
                       child: _Tile(
                         controlId: MainViewControl.source,
+                        highlight: nonUsbSource != null,
+                        tooltip: hostHasInterface && nonUsbSource != null
+                            ? _sourceHint(nonUsbSource)
+                            : null,
                         compact: compact,
                         fill: tabletFill,
                         icon: Icons.input,
                         label: tr('Quelle'),
                         // Keep the compact app tile's source-only caption;
-                        // the shared routing rule still resolves it from Line.
+                        // only Pro Phones 1/2 resolves it from Line.
                         value: c.formatOutputSource(
-                          a == Adi2Addr.ph12 ? Adi2Addr.line : a,
+                          a == Adi2Addr.ph12 && c.outputSourceFollowsLine(a)
+                              ? Adi2Addr.line
+                              : a,
                         ),
                         disabledReason:
                             c.outputSourceFollowsLine(a) && a != Adi2Addr.ph12
@@ -2201,6 +2206,15 @@ class _OutputsPageState extends State<OutputsPage> {
                   ],
                 ),
               ),
+              if (!hostHasInterface && nonUsbSource != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    _sourceHint(nonUsbSource),
+                    key: const ValueKey('output-source-hint'),
+                    style: ts(11, color: Palette.amber),
+                  ),
+                ),
             ].map((child) {
               if (child is Expanded) return child;
               return Padding(
@@ -2211,6 +2225,41 @@ class _OutputsPageState extends State<OutputsPage> {
       ),
     );
   }
+}
+
+/// Shared by the compact and desktop host surfaces on every host platform.
+class HostBalanceControl extends StatelessWidget {
+  const HostBalanceControl({
+    super.key,
+    required this.raw,
+    required this.enabled,
+    required this.onWrite,
+    this.desktop = false,
+    this.desktopSelected = false,
+    this.name = 'Balance',
+  });
+  final int raw;
+  final bool enabled, desktop, desktopSelected;
+  final String name;
+  final ValueChanged<int> onWrite;
+
+  @override
+  Widget build(BuildContext context) => _HostControlSlider(
+    raw: raw,
+    min: -100,
+    max: 100,
+    enabled: enabled,
+    label: tr('Balance'),
+    name: name,
+    desktop: desktop,
+    desktopSelected: desktopSelected,
+    fullWidth: desktop,
+    centerFill: true,
+    format: formatBalance,
+    onSettings: () => onWrite(0),
+    onReset: () => onWrite(0),
+    onWrite: onWrite,
+  );
 }
 
 /// Uses the existing slider pattern: local drag value, a coalescing timer and
@@ -2307,6 +2356,31 @@ class _HostControlSliderState extends State<_HostControlSlider> {
     _finishEdit();
   }
 
+  Widget _balanceEnd(bool right, TextStyle style) {
+    final label = tr(right ? 'R' : 'L');
+    final text = Text(label, textAlign: TextAlign.center, style: style);
+    if (!widget.centerFill) {
+      return text;
+    }
+    return GestureDetector(
+      key: ValueKey('${widget.name}-${right ? 'R' : 'L'}'),
+      behavior: HitTestBehavior.opaque,
+      onDoubleTap: !widget.enabled
+          ? null
+          : () {
+              _sendTimer?.cancel();
+              _sendTimer = null;
+              setState(() => _drag = null);
+              widget.onWrite(right ? widget.max : widget.min);
+              _finishEdit();
+            },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 3),
+        child: text,
+      ),
+    );
+  }
+
   void _reset() {
     _sendTimer?.cancel();
     _sendTimer = null;
@@ -2374,6 +2448,11 @@ class _HostControlSliderState extends State<_HostControlSlider> {
       child: SliderTheme(
         data: SliderTheme.of(context).copyWith(
           trackHeight: 4,
+          trackShape: widget.centerFill
+              ? DesktopCenterFaderTrack(
+                  center: (0 - widget.min) / (widget.max - widget.min),
+                )
+              : null,
           activeTrackColor: Palette.amber,
           inactiveTrackColor: Palette.line,
           disabledActiveTrackColor: Palette.line,
@@ -2464,16 +2543,12 @@ class _HostControlSliderState extends State<_HostControlSlider> {
               // L/R nur bei Balance; Bass/Treble waagerecht ohne Enden.
               SizedBox(
                 width: widget.fullWidth ? 12 : 24,
-                child: widget.onReset == null
-                    ? null
-                    : Text('L', textAlign: TextAlign.center, style: side),
+                child: widget.onReset == null ? null : _balanceEnd(false, side),
               ),
               Expanded(child: slider),
               SizedBox(
                 width: widget.fullWidth ? 12 : 24,
-                child: widget.onReset == null
-                    ? null
-                    : Text('R', textAlign: TextAlign.center, style: side),
+                child: widget.onReset == null ? null : _balanceEnd(true, side),
               ),
             ],
           ),
@@ -2522,7 +2597,9 @@ class _HostControlSliderState extends State<_HostControlSlider> {
             ),
           ),
         ),
+        if (widget.centerFill) _balanceEnd(false, side),
         Expanded(child: slider),
+        if (widget.centerFill) _balanceEnd(true, side),
         const SizedBox(width: 6),
       ],
     );
@@ -2866,6 +2943,7 @@ class _Tile extends StatelessWidget {
     this.onTap,
     this.highlight = false,
     this.disabledReason,
+    this.tooltip,
   });
   final MainViewControl? controlId;
   final IconData icon;
@@ -2873,7 +2951,7 @@ class _Tile extends StatelessWidget {
   final VoidCallback? onTap;
   final bool highlight;
   final bool compact;
-  final String? disabledReason;
+  final String? disabledReason, tooltip;
 
   /// Tablet/Desktop: stufenlos statt Umschalten (Symbol bleibt oben).
   final double? fill;
@@ -2920,36 +2998,39 @@ class _Tile extends StatelessWidget {
     );
     return SourceOption(
       reason: disabledReason,
-      child: MainViewControlSurface(
-        id: controlId,
-        color: disabledReason != null ? Palette.bg : Palette.surf,
-        shape: _controlShape,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(10),
-          onTap: onTap,
-          child: Container(
-            constraints: isTablet(context)
-                ? BoxConstraints(minHeight: 48)
-                : null,
-            padding: EdgeInsets.symmetric(
-              horizontal: 4,
-              vertical: f != null ? 2 + 6 * f : (compact ? 2 : 8),
-            ),
-            child: Center(
-              child: f == null && compact
-                  ? Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          icon,
-                          size: 16,
-                          color: highlight ? Palette.amber : Palette.muted,
-                        ),
-                        const SizedBox(width: 4),
-                        Flexible(child: details),
-                      ],
-                    )
-                  : details,
+      child: Tooltip(
+        message: tooltip ?? '',
+        child: MainViewControlSurface(
+          id: controlId,
+          color: disabledReason != null ? Palette.bg : Palette.surf,
+          shape: _controlShape,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: onTap,
+            child: Container(
+              constraints: isTablet(context)
+                  ? BoxConstraints(minHeight: 48)
+                  : null,
+              padding: EdgeInsets.symmetric(
+                horizontal: 4,
+                vertical: f != null ? 2 + 6 * f : (compact ? 2 : 8),
+              ),
+              child: Center(
+                child: f == null && compact
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            icon,
+                            size: 16,
+                            color: highlight ? Palette.amber : Palette.muted,
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(child: details),
+                        ],
+                      )
+                    : details,
+              ),
             ),
           ),
         ),

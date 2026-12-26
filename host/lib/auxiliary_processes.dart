@@ -1,3 +1,5 @@
+import 'package:adi2_remote/analyzer/linux_process.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -95,7 +97,11 @@ class DesktopAuxiliaryWindows extends DesktopWindows {
   static Future<AuxiliaryProcess> _startNative(
     String executable,
     List<String> args,
-  ) async => _NativeProcess(await Process.start(executable, args));
+  ) async => _NativeProcess(
+    Platform.isLinux
+        ? await startLinuxGuardedProcess(executable, args)
+        : await Process.start(executable, args),
+  );
 
   @override
   Future<void> open(AuxiliaryWindow kind) {
@@ -196,7 +202,11 @@ class DesktopAuxiliaryWindows extends DesktopWindows {
     } catch (_) {}
     child.kill(ProcessSignal.sigterm);
     try {
-      await child.exitCode.timeout(const Duration(milliseconds: 200));
+      await child.exitCode.timeout(
+        Platform.isLinux
+            ? const Duration(milliseconds: 500)
+            : const Duration(milliseconds: 200),
+      );
     } catch (_) {
       child.kill(ProcessSignal.sigkill);
     }

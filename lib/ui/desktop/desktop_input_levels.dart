@@ -70,7 +70,10 @@ class _DesktopInputLevelsState extends State<_DesktopInputLevels>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _current = ModalRoute.isCurrentOf(context) ?? true;
+    _current =
+        (ModalRoute.isCurrentOf(context) ?? true) &&
+        (defaultTargetPlatform != TargetPlatform.linux ||
+            TickerMode.valuesOf(context).enabled);
     _sync();
   }
 

@@ -550,4 +550,34 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets('demo mode explains that the analyzer is unavailable', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 1000);
+    addTearDown(tester.view.reset);
+    final c = _Analyzer()..status = AnalyzerStatus.captureFailed;
+    final device = Adi2Controller();
+    await device.startOffline(Adi2Variant.dac);
+    addTearDown(c.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: AnalyzerPanel(controller: c, deviceController: device),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(
+      find.text(tr('Im Demo-Modus ist der Analyzer nicht verfügbar.')),
+      findsOneWidget,
+    );
+    expect(find.text(tr('Erneut versuchen')), findsNothing);
+    expect(find.text(tr('Keine Verbindung zum Host.')), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    device.dispose();
+    await tester.pump(const Duration(seconds: 5));
+  });
 }

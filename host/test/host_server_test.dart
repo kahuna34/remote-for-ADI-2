@@ -1,3 +1,7 @@
+import 'linux_audio_rate_fake.dart';
+
+import 'package:adi2_host/linux_audio_rate.dart';
+
 import 'host_socket_fake.dart';
 
 import 'dart:async';
@@ -78,6 +82,41 @@ class _PlayerSource implements HostPlayerSource {
   }
 }
 
+class _FaultyAnalyzer extends HostAnalyzer {
+  _FaultyAnalyzer(HostAnalyzerCapture capture) : super(capture: capture);
+  bool failStop = false, failRestart = false;
+  HostAnalyzerSend? output;
+
+  @override
+  Future<void> start(
+    Object client,
+    AnalyzerBandResolution resolution,
+    HostAnalyzerSend send, {
+    int version = 1,
+    bool bars = false,
+    bool levelsOnly = false,
+    int? fps,
+    double minFrequency = 16,
+    bool dcBand = true,
+    int sourcePair = 0,
+  }) {
+    output = send;
+    return super.start(client, resolution, send, version: version);
+  }
+
+  @override
+  Future<void> stop(Object client) async {
+    if (failStop) throw StateError('worker unavailable');
+    await super.stop(client);
+  }
+
+  @override
+  Future<void> restart() async {
+    if (failRestart) throw StateError('worker unavailable');
+    await super.restart();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late HostServer server;
@@ -129,7 +168,7 @@ void main() {
 
   Future<HostCredentials> pair([String name = 'Handy']) => HostClient.pair(
     endpoint,
-    pairing.issue(),
+    pairing.issue(browser: browser),
     name,
     connectSocket: connectSocket,
   );
@@ -152,6 +191,127 @@ void main() {
     });
     return runtime;
   }
+
+  for (final statusDelay in [1000, 1700]) {
+    test('Round 72: first complete response and status arrive within five seconds '
+        '(status after $statusDelay ms)', () async {
+      final timers = <Timer>[];
+      Timer? statusTimer, presetTimer;
+      // A new request aborts the remaining response, as on the physical ADI-2.
+      midi.onSend = (bytes) {
+        if (bytes[5] != Adi2Cmd.request) return;
+        for (final timer in timers) {
+          timer.cancel();
+        }
+        timers.clear();
+        statusTimer?.cancel();
+        if (bytes[4] != 0x72 || bytes[6] != 9) return;
+        for (final (delay, param) in [
+          (40, const Adi2Param(3, OutIdx.volume, -300)),
+          (450, const Adi2Param(3, OutIdx.dim, 0)),
+          (700, const Adi2Param(11, 25, 1000)),
+        ]) {
+          timers.add(
+            Timer(Duration(milliseconds: delay), () {
+              midi.responses.add(
+                buildSetParams(0x72, [param]).single
+                  ..[5] = Adi2Cmd.paramsToRemote,
+              );
+            }),
+          );
+        }
+        // Some devices start the one-second silence after the last block
+        // (700 ms), others after the request. Both must fit the startup budget.
+        statusTimer = Timer(Duration(milliseconds: statusDelay), () {
+          midi.responses.add(
+            Uint8List.fromList([
+              0xf0,
+              ...rmeVendor,
+              0x72,
+              Adi2Cmd.status,
+              ...List<int>.filled(13, 0),
+              0xf7,
+            ]),
+          );
+        });
+      };
+      final client = HostClient(connectSocket: connectSocket);
+      final received = <Adi2Message>[];
+      final subscription = client.packets.stream.listen((bytes) {
+        final message = parseSysex(bytes);
+        if (message != null) received.add(message);
+      });
+      try {
+        await client.connect(await pair());
+        client.sendMidi(buildRequestAll(0x72));
+        presetTimer = Timer(const Duration(milliseconds: 600), () {
+          client.sendMidi(buildRequestEqPreset(0x72, 3));
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 4500));
+        final keys = received
+            .whereType<Adi2ParamsMessage>()
+            .expand((m) => m.params)
+            .map((p) => p.key)
+            .toSet();
+        expect(
+          keys,
+          containsAll([
+            3 << 8 | OutIdx.volume,
+            3 << 8 | OutIdx.dim,
+            11 << 8 | 25,
+          ]),
+        );
+        expect(received.whereType<Adi2StatusMessage>(), isNotEmpty);
+        expect(client.connected, isTrue);
+      } finally {
+        midi.onSend = null;
+        presetTimer?.cancel();
+        for (final timer in timers) {
+          timer.cancel();
+        }
+        statusTimer?.cancel();
+        await subscription.cancel();
+        client.dispose();
+      }
+    });
+  }
+
+  test('Round 70: host Link state reaches browser, app, desktop and late joiners per device', () async {
+    final dac = addDac(
+      _Midi(name: 'ADI-2 DAC (99000002)'),
+      FakeAnalyzerCapture(),
+    );
+    final a = HostClient(connectSocket: connectSocket);
+    final b = HostClient(connectSocket: connectSocket);
+    final lateClient = HostClient(connectSocket: connectSocket);
+    addTearDown(a.dispose);
+    addTearDown(b.dispose);
+    addTearDown(lateClient.dispose);
+    final ca = (await pair('Desktop')).forDevice('pro');
+    await a.connect(ca);
+    // Pair and authenticate through the same endpoint type, as real browsers do.
+    browser = true;
+    final cb = (await pair('Browser')).forDevice('pro');
+    expect(pairing.devices[cb.deviceId]!.browser, isTrue);
+    await b.connect(cb);
+    browser = false;
+    await _until(() => a.linkedOutputs != null && b.linkedOutputs != null);
+    b.setVolumeLinked(3, true);
+    b.setVolumeLinked(9, true);
+    await _until(() => a.linkedOutputs?.length == 2);
+    expect(b.linkedOutputs, {3, 9});
+    expect(server.linkedOutputs, {3, 9});
+    expect(dac.linkedOutputs, isEmpty);
+    a.setVolumeLinked(9, false);
+    await _until(() => b.linkedOutputs?.length == 1);
+    await lateClient.connect((await pair('App')).forDevice('pro'));
+    await _until(() => lateClient.linkedOutputs != null);
+    expect(lateClient.linkedOutputs, {3});
+    final before = a.analyzerRevision;
+    await server.restartAnalyzers();
+    await _until(() => a.analyzerRevision > before);
+    expect(a.selectedDevice, 'pro');
+  });
 
   test('Round 55: Pro and DAC have separate controllers, polling, writes and loopback', () async {
     SharedPreferences.setMockInitialValues({});
@@ -448,7 +608,7 @@ void main() {
     server.usbLost();
     await _until(() => !client.connected);
     expect(client.connected, false);
-    expect(client.error, contains('usb_missing'));
+    expect(client.error, contains('Host getrennt'));
     expect(pairing.devices.containsKey(credentials.deviceId), true);
   });
 
@@ -597,7 +757,7 @@ void main() {
 
   for (final platform in [TargetPlatform.macOS, TargetPlatform.linux]) {
     test(
-      '$platform: host/controller automatically reconnect and search after USB power cycle',
+      '$platform: host/controller retain the host session and recover after USB power cycle',
       () async {
         SharedPreferences.setMockInitialValues({});
         await server.stop();
@@ -623,12 +783,18 @@ void main() {
           await command.disposeFake();
         });
         final credentials = await pair();
-        final client = HostClient(connectSocket: connectSocket);
+        var sockets = 0;
+        final client = HostClient(
+          connectSocket: (uri) {
+            sockets++;
+            return connectSocket(uri);
+          },
+        );
         final controller = Adi2Controller(host: client, localHost: credentials);
         addTearDown(controller.dispose);
         // A real protocol readback drives ConnState.connected, through the same
         // MIDI stream and authenticated transport as the embedded desktop UI.
-        final reply = buildSetParams(0x71, [
+        var reply = buildSetParams(0x71, [
           const Adi2Param(3, OutIdx.volume, -500),
         ]).single..[5] = Adi2Cmd.paramsToRemote;
         command.onSend = (bytes) {
@@ -637,18 +803,39 @@ void main() {
         await controller.start();
         await _until(() => controller.state == ConnState.connected);
         expect(controller.state, ConnState.connected);
+        expect(controller.value(3, OutIdx.volume), -500);
         final previous = command.ports.single;
         command.ports = [];
         expect(await desktopMidi.detect(), isNull);
-        await _until(() => !client.connected);
+        await _expectUntil(() => !client.deviceConnected);
+        expect(client.connected, isTrue);
+        expect(client.error, isNull);
+        // This default route has no device IDs. Losing USB must not opt the
+        // retained client into device selection with an empty device list.
+        expect(client.needsDeviceSelection, isFalse);
         expect(server.isMidiOpen, isFalse);
-        expect(controller.state, ConnState.searching);
+        expect(controller.state, ConnState.waitingForDevice);
+        expect(controller.error, isNull);
+        expect(controller.device, isNull);
+        expect(sockets, 1);
+        expect(server.connectedNames, hasLength(1));
         expect(server.filter.granted, isFalse);
         command.ports = [HotplugMidiCommand.device()];
         expect(command.ports.single, isNot(same(previous)));
         expect(await desktopMidi.detect(), 'ADI-2 DAC (99000001)');
-        await _until(() => controller.state == ConnState.connected);
+        reply = buildSetParams(0x71, [
+          const Adi2Param(3, OutIdx.volume, -450),
+        ]).single..[5] = Adi2Cmd.paramsToRemote;
+        // HostDevices.refresh marks rediscovered runtimes present and reopens
+        // their retained sessions; detect() alone only enumerates MIDI ports.
+        server.devicePresent = true;
+        await server.reconnectDevices();
+        await _expectUntil(() => controller.state == ConnState.connected);
         expect(controller.state, ConnState.connected);
+        expect(controller.value(3, OutIdx.volume), -450);
+        expect(client.deviceConnected, isTrue);
+        expect(client.needsDeviceSelection, isFalse);
+        expect(sockets, 1);
         expect(server.isMidiOpen, isTrue);
         expect(command.connections, 2);
         expect(server.connectedNames, hasLength(1));
@@ -1167,6 +1354,140 @@ void main() {
     second.dispose();
   });
 
+  test(
+    'Capture changes, stream errors and restart retain the same MIDI session',
+    () async {
+      final logs = <String>[];
+      WebSocket? socket;
+      final client = HostClient(
+        connectionLog: logs.add,
+        connectSocket: (uri) async => socket = await connectSocket(uri),
+      );
+      final credentials = await pair();
+      await client.connect(credentials);
+      final events = <Map<String, dynamic>>[];
+      final sub = client.analyzerEvents.stream.listen(events.add);
+      addTearDown(() async {
+        await sub.cancel();
+        client.dispose();
+      });
+      for (final status in ['usbUnavailable', 'captureFailed']) {
+        client.send('analyzer_start', {'bandResolution': 3});
+        await _expectUntil(() => server.analyzer.analysisCount == 1);
+        capture.input.add({'status': status});
+        await _expectUntil(
+          () => events.any((e) => e['type'] == 'analyzer_error'),
+        );
+        expect(client.connected, isTrue);
+        events.clear();
+      }
+      client.send('analyzer_start', {'bandResolution': 3});
+      await _expectUntil(() => server.analyzer.analysisCount == 1);
+      capture.input.addError(StateError('capture device changed'));
+      await _expectUntil(
+        () => events.any((e) => e['type'] == 'analyzer_error'),
+      );
+      expect(client.connected, isTrue);
+      client.send('analyzer_start', {'bandResolution': 3});
+      await _expectUntil(() => server.analyzer.analysisCount == 1);
+      final starts = capture.starts;
+      await server.restartAnalyzers();
+      expect(capture.starts, starts + 1);
+      capture.input.add({
+        'sampleRate': 48000,
+        'pcm': List<double>.filled(1600, .1),
+      });
+      await _expectUntil(
+        () => events.any((e) => e['type'] == 'analyzer_frame'),
+      );
+      expect(client.connected, isTrue);
+      final marker = buildSetParams(0x72, [const Adi2Param(0, 3, 0)]).single;
+      client.sendMidi(marker);
+      await _expectUntil(() => midi.sent.any((p) => listEquals(p, marker)));
+      expect(logs, ['Verbunden']);
+      await socket!.close();
+      await _expectUntil(() => !client.connected);
+      expect(logs.last, 'Verbindung verloren (Socket geschlossen)');
+      expect(logs.join(), isNot(contains(credentials.key)));
+    },
+  );
+
+  test('Analyzer worker failures and invalid audio payload do not close the socket', () async {
+    await server.analyzer.dispose();
+    final analyzer = _FaultyAnalyzer(capture);
+    server.analyzer = analyzer;
+    final client = HostClient(connectSocket: connectSocket);
+    await client.connect(await pair());
+    addTearDown(client.dispose);
+    final events = <Map<String, dynamic>>[];
+    final sub = client.analyzerEvents.stream.listen(events.add);
+    addTearDown(sub.cancel);
+    client.send('analyzer_start', {'bandResolution': 3});
+    await _expectUntil(() => analyzer.output != null);
+    analyzer.output!('analyzer_metadata', {'sampleRate': double.nan});
+    analyzer.failStop = true;
+    await client.stopAnalyzerAndWait();
+    expect(client.connected, isTrue);
+    analyzer.failRestart = true;
+    final revision = client.analyzerRevision;
+    await server.restartAnalyzers();
+    await _expectUntil(() => client.analyzerRevision == revision + 1);
+    expect(events.where((e) => e['type'] == 'analyzer_error'), hasLength(2));
+    expect(client.connected, isTrue);
+    analyzer.failStop = false;
+    analyzer.failRestart = false;
+  });
+
+  test(
+    'Embedded UI keeps device state across capture failure and recovers audio',
+    () async {
+      final logs = <String>[];
+      final client = HostClient(
+        connectSocket: connectSocket,
+        connectionLog: logs.add,
+      );
+      final controller = Adi2Controller(localHost: await pair(), host: client);
+      await controller.start();
+      final analyzer = AnalyzerController(host: client)
+        ..bindDeviceController(controller);
+      addTearDown(() async {
+        await analyzer.setActive(false);
+        analyzer.dispose();
+        controller.dispose();
+      });
+      midi.responses.add(
+        buildSetParams(0x72, [const Adi2Param(3, OutIdx.volume, -500)]).single
+          ..[5] = Adi2Cmd.paramsToRemote,
+      );
+      await _expectUntil(() => controller.isConnected);
+      await analyzer.setActive(true);
+      await _expectUntil(() => capture.starts > 0);
+      void audio() => capture.input.add({
+        'sampleRate': 48000,
+        'channels': 6,
+        'pcm': List<double>.filled(4800, .1),
+      });
+      audio();
+      await _expectUntil(() => analyzer.frame != null);
+      expect(analyzer.captureChannels, 6);
+      capture.input.add({'status': 'captureFailed'});
+      await _expectUntil(() => analyzer.inputRejected);
+      expect(controller.isConnected, isTrue);
+      expect(controller.value(3, OutIdx.volume), -500);
+      expect(client.connected, isTrue);
+      final starts = capture.starts;
+      await analyzer.retry();
+      await _expectUntil(() => capture.starts > starts);
+      audio();
+      await _expectUntil(
+        () => analyzer.frame != null && !analyzer.inputRejected,
+      );
+      expect(controller.isConnected, isTrue);
+      expect(controller.hostReconnecting, isFalse);
+      expect(logs.where((e) => e.startsWith('Verbindung verloren')), isEmpty);
+    },
+  );
+
   test('Authenticated analyzer start/frame/error/stop and disconnected peer cleanup', () async {
     final client = HostClient(connectSocket: connectSocket);
     await client.connect(await pair());
@@ -1410,10 +1731,11 @@ void main() {
     server.usbLost();
     await Future<void>.delayed(const Duration(milliseconds: 20));
     for (final client in clients) {
-      expect(client.connected, isFalse);
-      expect(client.error, contains('usb_missing'));
+      expect(client.connected, isTrue);
+      expect(client.deviceConnected, isFalse);
+      expect(client.error, isNull);
     }
-    expect(server.connectedNames, isEmpty);
+    expect(server.connectedNames, hasLength(2));
     expect(server.filter.granted, isFalse);
     expect(server.isMidiOpen, isFalse);
   });
@@ -1524,15 +1846,219 @@ void main() {
     );
   });
 
+  // This is a transport test, with streams/futures created by setUp in the
+  // real async zone. Keep its delays and teardown in that same zone.
+  test(
+    'Round 73: missing USB retains host session and logs each transition once',
+    () async {
+      final credentials = await pair();
+      midi.missing = true;
+      final events = <String>[];
+      var sockets = 0;
+      final client = HostClient(
+        connectSocket: (uri) {
+          sockets++;
+          return connectSocket(uri);
+        },
+        connectionLog: events.add,
+      );
+      final controller = Adi2Controller(host: client, localHost: credentials);
+      addTearDown(controller.dispose);
+      await controller.start();
+      expect(controller.state, ConnState.waitingForDevice);
+      expect(controller.error, isNull);
+      for (var i = 0; i < 5; i++) {
+        await server.reconnectDevices();
+        await Future<void>.delayed(const Duration(seconds: 2));
+      }
+      expect(client.connected, true);
+      expect(client.deviceConnected, false);
+      expect(sockets, 1);
+      expect(controller.state, ConnState.waitingForDevice);
+      expect(
+        events.where((e) => e.startsWith('Verbindungsversuch')),
+        hasLength(1),
+      );
+      expect(events.where((e) => e.contains('kein ADI-2')), hasLength(1));
+      expect(
+        events.where(
+          (e) => e.contains('verloren') || e.contains('fehlgeschlagen'),
+        ),
+        isEmpty,
+      );
+      midi.missing = false;
+      await server.reconnectDevices();
+      await _expectUntil(() => client.deviceConnected);
+      expect(client.deviceConnected, true);
+      expect(events.where((e) => e == 'ADI-2 am Host verbunden'), hasLength(1));
+      server.usbLost();
+      await _expectUntil(() => !client.deviceConnected);
+      server.usbLost();
+      // Drain both notifications before checking duplicate suppression.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(events.where((e) => e.contains('kein ADI-2')), hasLength(2));
+      expect(client.connected, true);
+      expect(client.deviceConnected, false);
+      expect(sockets, 1);
+      expect(
+        events.where(
+          (e) => e.contains('verloren') || e.contains('fehlgeschlagen'),
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  test('Round 73: Linux controls are local-only and release force on USB loss / shutdown', () async {
+    await server.stop();
+    final system = FakeAudioSystem();
+    system.files['/proc/asound/card2/stream0'] = 'RME ADI-2 Pro (56010042)';
+    system.files['/sys/class/sound/card2/device/serial'] = '56010042';
+    final audio = LinuxAudioRate(system: system, configHome: '/config');
+    await audio.detect();
+    server = HostServer(
+      id: 'host',
+      name: 'Computer',
+      pairing: pairing,
+      midi: midi,
+      persist: () async {},
+      analyzer: HostAnalyzer(capture: capture),
+      player: HostPlayer(source: playerSource),
+      audioRate: audio,
+    );
+    final local = pairing.ensureLocal();
+    final client = HostClient(connectSocket: connectSocket);
+    final remote = HostClient(connectSocket: connectSocket);
+    addTearDown(client.dispose);
+    addTearDown(remote.dispose);
+    addTearDown(() async {
+      await server.stop();
+      audio.dispose();
+    });
+    loopback = true;
+    await client.connect(HostCredentials(endpoint, local.id, local.key));
+    await _until(() => client.linuxAudio != null);
+    loopback = false;
+    await remote.connect(await pair());
+    expect(remote.linuxAudio, isNull);
+    system.commands.clear();
+    remote.send('linux_audio_set', {'rate': 44100, 'confirmed': true});
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(system.commands, isEmpty);
+    client.send('linux_audio_set', {'rate': 44100});
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(system.commands, isEmpty);
+    client.send('linux_audio_set', {'rate': 44100, 'confirmed': true});
+    await _until(() => audio.actualRate == 44100 && !audio.busy);
+    expect(client.connected, true);
+    // A pending change must not hold back this client's other requests: the
+    // readback needs the recording that such a request starts.
+    final blocked = system.blocked = Completer<void>();
+    client.send('linux_audio_set', {'rate': 48000, 'confirmed': true});
+    await _until(() => audio.busy);
+    final starts = capture.starts;
+    client.send('analyzer_start', {'bandResolution': 3});
+    await _until(() => capture.starts > starts);
+    expect(audio.busy, true);
+    system.blocked = null;
+    blocked.complete();
+    await _until(() => audio.actualRate == 48000 && !audio.busy);
+    client.send('analyzer_stop');
+    server.usbLost();
+    await _until(() => system.commands.last.endsWith('clock.force-rate 0'));
+    expect(client.connected, true);
+    expect(client.deviceConnected, false);
+    await audio.configure(rate: 96000, confirmed: true);
+    await server.stop();
+    expect(system.commands.last, endsWith('clock.force-rate 0'));
+  });
+
+  test('Round 73: only confirmed DAC source and a matching locked SPDIF connector drive the rate', () async {
+    await server.stop();
+    midi = _Midi(name: 'ADI-2 DAC (12345678)');
+    final system = FakeAudioSystem();
+    final audio = LinuxAudioRate(system: system, configHome: '/config');
+    await audio.detect();
+    server = HostServer(
+      id: 'host',
+      name: 'Computer',
+      pairing: pairing,
+      midi: midi,
+      persist: () async {},
+      analyzer: HostAnalyzer(capture: capture),
+      player: HostPlayer(source: playerSource),
+      audioRate: audio,
+    );
+    server.describeDevice('dac', 'ADI-2 DAC');
+    final client = HostClient(connectSocket: connectSocket);
+    addTearDown(client.dispose);
+    await client.connect((await pair()).forDevice('dac'));
+
+    void source(int value) {
+      final packet = buildSetParams(0x71, [
+        Adi2Param(3, OutIdx.source, value),
+      ]).single;
+      packet[5] = Adi2Cmd.paramsToRemote;
+      midi.responses.add(packet);
+    }
+
+    void status({required bool locked, bool optical = true}) {
+      final io1 = (locked ? 2 : 0) | (optical ? 16 : 0) | (1 << 12);
+      midi.responses.add(
+        Uint8List.fromList([
+          0xf0,
+          0,
+          0x20,
+          0x0d,
+          0x71,
+          7,
+          0,
+          for (var i = 0; i < 4; i++) (io1 >> (i * 7)) & 127,
+          0,
+          0,
+          0,
+          0,
+          0xf7,
+        ]),
+      );
+    }
+
+    source(5);
+    status(locked: true);
+    await _until(() => audio.state['spdifRate'] == 44100 && !audio.busy);
+    expect(audio.actualRate, 48000);
+    await audio.configure(
+      deviceId: 'dac',
+      rate: 44100,
+      follow: true,
+      confirmed: true,
+    );
+    expect(audio.actualRate, 44100);
+    status(locked: false);
+    await _until(() => audio.state['spdifRate'] == null && !audio.busy);
+    source(1);
+    status(locked: true); // coax selected while optical is locked
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(system.commands.last, endsWith('clock.force-rate 44100'));
+    source(2); // optical selected again
+    await _until(() => audio.state['spdifRate'] == 44100 && !audio.busy);
+    source(0); // USB source does not silently restore Automatic
+    await _until(() => audio.state['spdifRate'] == null && !audio.busy);
+    expect(system.commands.last, endsWith('clock.force-rate 44100'));
+    server.setDevicePresent('dac', false);
+    await _until(() => !client.deviceConnected);
+    expect(client.connected, true);
+  });
+
   test('USB fehlt wird an Smartphone und Status gemeldet', () async {
     final credentials = await pair();
     midi.missing = true;
     final client = HostClient(connectSocket: connectSocket);
     addTearDown(client.dispose);
-    await expectLater(
-      client.connect(credentials),
-      throwsA(predicate((e) => e.toString().contains('usb_missing'))),
-    );
+    await client.connect(credentials);
+    expect(client.connected, true);
+    expect(client.deviceConnected, false);
+    expect(client.error, isNull);
     expect(server.status, 'Kein ADI-2 gefunden');
     expect(midi.sent, isEmpty);
   });
@@ -1604,26 +2130,24 @@ void main() {
     expect(midi.sent, [command]);
   });
 
-  test(
-    'Hintergrundfreigabe beendet die Sitzung, USB-Verlust stoppt sie ebenfalls',
-    () async {
-      final credentials = await pair();
-      final client = HostClient(connectSocket: connectSocket);
-      addTearDown(client.dispose);
-      await client.connect(credentials);
-      client.setForeground(false);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(client.connected, isFalse);
-      expect(server.filter.granted, isFalse);
-      client.setForeground(true);
-      await client.connect(credentials);
-      server.usbLost();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(client.connected, isFalse);
-      expect(server.filter.granted, isFalse);
-      expect(server.status, 'Kein ADI-2 gefunden');
-    },
-  );
+  test('Hintergrundfreigabe beendet die Sitzung, USB-Verlust erhält die Host-Verbindung', () async {
+    final credentials = await pair();
+    final client = HostClient(connectSocket: connectSocket);
+    addTearDown(client.dispose);
+    await client.connect(credentials);
+    client.setForeground(false);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(client.connected, isFalse);
+    expect(server.filter.granted, isFalse);
+    client.setForeground(true);
+    await client.connect(credentials);
+    server.usbLost();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(client.connected, isTrue);
+    expect(client.deviceConnected, isFalse);
+    expect(server.filter.granted, isFalse);
+    expect(server.status, 'Kein ADI-2 gefunden');
+  });
 
   test('Kurz ausbleibendes Lebenszeichen beendet nur die Freigabe, nicht die Sitzung', () async {
     final credentials = await pair();
@@ -1827,4 +2351,13 @@ Future<void> _until(
   while (!done() && DateTime.now().isBefore(end)) {
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
+}
+
+Future<void> _expectUntil(bool Function() done) async {
+  await _until(done);
+  expect(
+    done(),
+    isTrue,
+    reason: 'Expected state was not reached within three seconds',
+  );
 }

@@ -59,7 +59,10 @@ extension _DesktopEq on _EqPageState {
       onKeyEvent: (_, event) => handleDesktopEqHistoryKey(_history, event),
       child: AbsorbPointer(
         absorbing: _history.loading,
-        child: _buildDesktopEqPanel(context),
+        child: DesktopEqHistoryScope(
+          history: _history,
+          child: _buildDesktopEqPanel(context),
+        ),
       ),
     ),
   );
@@ -156,17 +159,17 @@ extension _DesktopEq on _EqPageState {
                                     (redo ? _history.canRedo : _history.canUndo)
                                     ? (redo ? _history.redo : _history.undo)
                                     : null,
-                                icon: Text(
-                                  redo ? '↷' : '↶',
-                                  style: dts(
-                                    18,
-                                    color:
-                                        (redo
-                                            ? _history.canRedo
-                                            : _history.canUndo)
-                                        ? Palette.text
-                                        : Palette.muted,
-                                  ),
+                                icon: Icon(
+                                  redo
+                                      ? Icons.redo_rounded
+                                      : Icons.undo_rounded,
+                                  size: 18,
+                                  color:
+                                      (redo
+                                          ? _history.canRedo
+                                          : _history.canUndo)
+                                      ? Palette.text
+                                      : Palette.muted,
                                 ),
                               ),
                             DesktopToggle(
@@ -903,6 +906,10 @@ class _DesktopEqCellState extends State<_DesktopEqCell> {
         label: widget.label,
         initialText: text,
         parse: parse,
+        history: DesktopEqHistoryScope.maybeOf(context),
+        readHistoryText: () => (widget.read() * widget.scale).toStringAsFixed(
+          widget.scale == 1 ? 0 : 1,
+        ),
       ),
     );
     if (raw != null && mounted && widget.enabled) widget.write(raw);
@@ -929,103 +936,123 @@ class _DesktopEqCellState extends State<_DesktopEqCell> {
   }
 
   @override
-  Widget build(BuildContext context) => Focus(
-    focusNode: _focus,
-    canRequestFocus: widget.enabled,
-    skipTraversal: !widget.enabled,
-    includeSemantics: false,
-    onFocusChange: (focused) => setState(() => _focused = focused),
-    onKeyEvent: (_, event) {
-      if (!widget.enabled || event is KeyUpEvent) return KeyEventResult.ignored;
-      if (event.logicalKey == LogicalKeyboardKey.arrowUp ||
-          event.logicalKey == LogicalKeyboardKey.arrowRight) {
-        _singleStep(1);
-        return KeyEventResult.handled;
-      }
-      if (event.logicalKey == LogicalKeyboardKey.arrowDown ||
-          event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-        _singleStep(-1);
-        return KeyEventResult.handled;
-      }
-      return KeyEventResult.ignored;
+  Widget build(BuildContext context) => TapRegion(
+    onTapOutside: (_) {
+      if (_focus.hasFocus) _focus.unfocus();
     },
-    child: Semantics(
-      label: widget.label,
-      enabled: widget.enabled,
-      focusable: widget.enabled,
-      focused: _focused,
-      onFocus: widget.enabled ? _focus.requestFocus : null,
-      child: DesktopScrollStepper(
-        onStep: widget.enabled
-            ? (direction) {
-                final current = widget.read();
-                final next = (widget.fineStep ?? widget.step)(
-                  current,
-                  direction,
-                ).clamp(widget.min, widget.max);
-                if (next != current) widget.write(next);
-              }
-            : null,
-        child: Listener(
-          // Pointer edits and +/- keep keyboard control on this cell. Without
-          // this, button focus can leave arrow events on the preceding cell.
-          onPointerDown: widget.enabled ? (_) => _focus.requestFocus() : null,
-          child: GestureDetector(
-            onTap: widget.enabled ? _edit : null,
-            onVerticalDragStart: widget.enabled
-                ? (_) {
-                    widget.onEditStart?.call();
-                    _endEdit = widget.onEditEnd;
-                    _target = widget.read();
-                    _travel = 0;
-                  }
-                : null,
-            onVerticalDragUpdate: widget.enabled
+    child: Focus(
+      focusNode: _focus,
+      canRequestFocus: widget.enabled,
+      skipTraversal: !widget.enabled,
+      includeSemantics: false,
+      onFocusChange: (focused) => setState(() => _focused = focused),
+      onKeyEvent: (_, event) {
+        if (!widget.enabled || event is KeyUpEvent) {
+          return KeyEventResult.ignored;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.escape) {
+          _focus.unfocus();
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.arrowUp ||
+            event.logicalKey == LogicalKeyboardKey.arrowRight) {
+          _singleStep(1);
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.arrowDown ||
+            event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+          _singleStep(-1);
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Semantics(
+        label: widget.label,
+        enabled: widget.enabled,
+        focusable: widget.enabled,
+        focused: _focused,
+        onFocus: widget.enabled ? _focus.requestFocus : null,
+        child: DesktopScrollStepper(
+          onStep: widget.enabled
+              ? (direction) {
+                  final current = widget.read();
+                  final next = (widget.fineStep ?? widget.step)(
+                    current,
+                    direction,
+                  ).clamp(widget.min, widget.max);
+                  if (next != current) widget.write(next);
+                }
+              : null,
+          child: Listener(
+            // Pointer edits and +/- keep keyboard control on this cell. Without
+            // this, button focus can leave arrow events on the preceding cell.
+            onPointerDown: widget.enabled
                 ? (event) {
-                    _travel -= event.delta.dy;
-                    while (_travel.abs() >= 6) {
-                      final dir = _travel > 0 ? 1 : -1;
-                      _step(dir);
-                      _travel -= dir * 6;
+                    final width = context.size?.width ?? 0;
+                    if (!widget.controls ||
+                        (event.localPosition.dx >= 28 &&
+                            event.localPosition.dx <= width - 28)) {
+                      _focus.requestFocus();
                     }
                   }
                 : null,
-            onVerticalDragEnd: (_) => _finishEdit(),
-            onVerticalDragCancel: _finishEdit,
-            // DecoratedBox keeps the border from insetting the hit targets.
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: Palette.surf2.withValues(
-                  alpha: widget.enabled ? 0.8 : 0.3,
+            child: GestureDetector(
+              onTap: widget.enabled ? _edit : null,
+              onVerticalDragStart: widget.enabled
+                  ? (_) {
+                      widget.onEditStart?.call();
+                      _endEdit = widget.onEditEnd;
+                      _target = widget.read();
+                      _travel = 0;
+                    }
+                  : null,
+              onVerticalDragUpdate: widget.enabled
+                  ? (event) {
+                      _travel -= event.delta.dy;
+                      while (_travel.abs() >= 6) {
+                        final dir = _travel > 0 ? 1 : -1;
+                        _step(dir);
+                        _travel -= dir * 6;
+                      }
+                    }
+                  : null,
+              onVerticalDragEnd: (_) => _finishEdit(),
+              onVerticalDragCancel: _finishEdit,
+              // DecoratedBox keeps the border from insetting the hit targets.
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Palette.surf2.withValues(
+                    alpha: widget.enabled ? 0.8 : 0.3,
+                  ),
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(
+                    color: _focused ? widget.color : Colors.transparent,
+                  ),
                 ),
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(
-                  color: _focused ? widget.color : Colors.transparent,
-                ),
-              ),
-              child: LayoutBuilder(
-                builder: (context, box) {
-                  final value = Text(
-                    widget.enabled ? widget.format(widget.read()) : '—',
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    style: dts(
-                      box.maxWidth >= 110 ? 12 : 10,
-                      height: 1,
-                      color: widget.enabled ? Palette.text : Palette.muted,
-                    ),
-                  );
-                  return Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (widget.controls) _stepButton(-1),
-                      Expanded(
-                        child: FittedBox(fit: BoxFit.scaleDown, child: value),
+                child: LayoutBuilder(
+                  builder: (context, box) {
+                    final value = Text(
+                      widget.enabled ? widget.format(widget.read()) : '—',
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      style: dts(
+                        box.maxWidth >= 110 ? 12 : 10,
+                        height: 1,
+                        color: widget.enabled ? Palette.text : Palette.muted,
                       ),
-                      if (widget.controls) _stepButton(1),
-                    ],
-                  );
-                },
+                    );
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (widget.controls) _stepButton(-1),
+                        Expanded(
+                          child: FittedBox(fit: BoxFit.scaleDown, child: value),
+                        ),
+                        if (widget.controls) _stepButton(1),
+                      ],
+                    );
+                  },
+                ),
               ),
             ),
           ),
@@ -1060,8 +1087,12 @@ class _DesktopEqValueDialog extends StatefulWidget {
     required this.label,
     required this.initialText,
     required this.parse,
+    this.history,
+    this.readHistoryText,
   });
+  final String Function()? readHistoryText;
   final String label, initialText;
+  final EqHistory? history;
   final int? Function(String?) parse;
 
   @override
@@ -1070,6 +1101,7 @@ class _DesktopEqValueDialog extends StatefulWidget {
 
 class _DesktopEqValueDialogState extends State<_DesktopEqValueDialog> {
   final _form = GlobalKey<FormState>();
+  final _textFocus = FocusNode();
   // Flutter treats autofocus as internal focus and skips selectAllOnFocus.
   // Seed the selection so the first keystroke also replaces an autofocused value.
   late final _text = TextEditingController.fromValue(
@@ -1097,6 +1129,7 @@ class _DesktopEqValueDialogState extends State<_DesktopEqValueDialog> {
 
   @override
   void dispose() {
+    _textFocus.dispose();
     _text.dispose();
     super.dispose();
   }
@@ -1108,23 +1141,34 @@ class _DesktopEqValueDialogState extends State<_DesktopEqValueDialog> {
       key: _form,
       child: CallbackShortcuts(
         bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): () =>
+              Navigator.pop(context),
           const SingleActivator(LogicalKeyboardKey.enter): _submit,
           const SingleActivator(LogicalKeyboardKey.numpadEnter): _submit,
         },
-        child: TextFormField(
+        child: DesktopEqTextHistory(
+          history: widget.history,
+          readHistoryText: widget.readHistoryText,
+          onEscape: () => Navigator.pop(context),
           controller: _text,
-          autofocus: true,
-          selectAllOnFocus: true,
-          onTap: _selectAll,
-          keyboardType: const TextInputType.numberWithOptions(
-            decimal: true,
-            signed: true,
+          focusNode: _textFocus,
+          child: TextFormField(
+            focusNode: _textFocus,
+            onTapOutside: (_) => _textFocus.unfocus(),
+            controller: _text,
+            autofocus: true,
+            selectAllOnFocus: true,
+            onTap: _selectAll,
+            keyboardType: const TextInputType.numberWithOptions(
+              decimal: true,
+              signed: true,
+            ),
+            textInputAction: TextInputAction.done,
+            validator: (value) => widget.parse(value) == null
+                ? tr('Wert außerhalb des gültigen Bereichs')
+                : null,
+            onFieldSubmitted: (_) => _submit(),
           ),
-          textInputAction: TextInputAction.done,
-          validator: (value) => widget.parse(value) == null
-              ? tr('Wert außerhalb des gültigen Bereichs')
-              : null,
-          onFieldSubmitted: (_) => _submit(),
         ),
       ),
     ),

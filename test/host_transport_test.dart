@@ -113,7 +113,11 @@ class _Controller extends Adi2Controller {
 
 class _CaptureStub extends AnalyzerController {
   @override
-  Future<void> setHostSource(HostClient? host) async {}
+  Future<void> setHostSource(
+    HostClient? host, {
+    Object? deviceIdentity,
+    bool available = true,
+  }) async {}
   @override
   Future<void> setActiveFor(Object owner, bool active) async {}
 }

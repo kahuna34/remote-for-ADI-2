@@ -3,6 +3,8 @@
 
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
+#include <flutter/encodable_value.h>
 
 #include <memory>
 
@@ -33,6 +35,7 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<AnalyzerCapture> analyzer_capture_;
   std::unique_ptr<HostPlayer> host_player_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> activation_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

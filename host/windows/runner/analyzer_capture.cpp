@@ -35,6 +35,20 @@ std::string Utf8(const std::wstring& text) {
       result.data(), count, nullptr, nullptr);
   return result;
 }
+// The RME Windows driver uses a hexadecimal instance id. The real serial is
+// then only part of the bus-reported name, e.g. "ADI-2 DAC (99000001)".
+std::string DevNodeSerial(DEVINST node, const std::wstring& path) {
+  const auto slash = path.find_last_of(L'\\');
+  const auto serial = slash == std::wstring::npos ? L"" : path.substr(slash + 1);
+  if (!serial.empty() && std::all_of(serial.begin(), serial.end(),
+      [](wchar_t c) { return c >= L'0' && c <= L'9'; })) return Utf8(serial);
+  wchar_t description[256] = {};
+  DEVPROPTYPE type = 0; ULONG size = sizeof(description) - sizeof(wchar_t);
+  if (CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_BusReportedDeviceDesc, &type,
+      reinterpret_cast<PBYTE>(description), &size, 0) != CR_SUCCESS ||
+      type != DEVPROP_TYPE_STRING) return {};
+  return adi_capture::SerialInBusName(Utf8(description));
+}
 // MMDevice endpoint names may omit serials. Match their physical USB
 // container to a present USB devnode, never to endpoint enumeration order.
 std::string UsbSerial(IPropertyStore* properties) {
@@ -45,7 +59,36 @@ std::string UsbSerial(IPropertyStore* properties) {
   const bool valid = SUCCEEDED(hr) && value.vt == VT_CLSID && value.puuid;
   if (valid) container = *value.puuid;
   PropVariantClear(&value);
-  if (!valid || IsEqualGUID(container, GUID_NULL)) return {};
+  if (!valid || IsEqualGUID(container, GUID_NULL)) {
+    // Some RME drivers expose the container only on the endpoint devnode or
+    // its USB parent, rather than in the MMDevice property store.
+    PROPVARIANT instance; PropVariantInit(&instance);
+    const HRESULT instance_hr = properties->GetValue(PKEY_Device_InstanceId, &instance);
+    DEVINST node = 0;
+    const bool located = SUCCEEDED(instance_hr) && instance.vt == VT_LPWSTR &&
+        instance.pwszVal && CM_Locate_DevNodeW(&node, instance.pwszVal,
+            CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS;
+    PropVariantClear(&instance);
+    if (!located) return {};
+    for (int depth = 0; depth < 16; ++depth) {
+      wchar_t path[MAX_DEVICE_ID_LEN] = {};
+      if (CM_Get_Device_IDW(node, path, MAX_DEVICE_ID_LEN, 0) == CR_SUCCESS &&
+          _wcsnicmp(path, L"USB\\", 4) == 0) {
+        const auto serial = DevNodeSerial(node, path);
+        if (!serial.empty()) return serial;
+      }
+      if (IsEqualGUID(container, GUID_NULL)) {
+        GUID candidate{}; DEVPROPTYPE type = 0; ULONG size = sizeof(candidate);
+        if (CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_ContainerId, &type,
+            reinterpret_cast<PBYTE>(&candidate), &size, 0) == CR_SUCCESS &&
+            type == DEVPROP_TYPE_GUID) container = candidate;
+      }
+      DEVINST parent = 0;
+      if (CM_Get_Parent(&parent, node, 0) != CR_SUCCESS) break;
+      node = parent;
+    }
+    if (IsEqualGUID(container, GUID_NULL)) return {};
+  }
   ULONG length = 0;
   if (CM_Get_Device_ID_List_SizeW(&length, nullptr, CM_GETIDLIST_FILTER_PRESENT) != CR_SUCCESS || !length) return {};
   std::vector<wchar_t> ids(length);
@@ -58,15 +101,19 @@ std::string UsbSerial(IPropertyStore* properties) {
     if (CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_ContainerId, &type,
         reinterpret_cast<PBYTE>(&candidate), &size, 0) != CR_SUCCESS ||
         type != DEVPROP_TYPE_GUID || !IsEqualGUID(candidate, container)) continue;
-    const std::wstring path(id);
-    const auto slash = path.find_last_of(L'\\');
-    const std::wstring serial = slash == std::wstring::npos ? L"" : path.substr(slash + 1);
-    if (!serial.empty() && std::all_of(serial.begin(), serial.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; })) {
-      return Utf8(serial);
-    }
+    const auto serial = DevNodeSerial(node, id);
+    if (!serial.empty()) return serial;
   }
   return {};
 }
+// Transient gap in a working stream: the host restarts the capture itself.
+constexpr char kInterrupted[] = "analyzer_interrupted";
+// The endpoint changed or stalled, e.g. a new USB sample rate. It may be gone
+// for a moment, so the host keeps retrying for a few seconds.
+constexpr char kDeviceChanged[] = "analyzer_device_changed";
+// The default shared-mode buffer holds only about 20 ms. 200 ms (in 100 ns
+// units) survive a short scheduling stall without losing samples.
+constexpr REFERENCE_TIME kBufferDuration = 2000000;
 struct ComScope {
   ComScope() { Check(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)); }
   ~ComScope() { CoUninitialize(); }
@@ -83,6 +130,8 @@ std::string ErrorCode(HRESULT hr) {
   return hr == E_ACCESSDENIED || hr == HRESULT_FROM_WIN32(ERROR_ACCESS_DISABLED_BY_POLICY)
       ? "analyzer_permission"
       : hr == HRESULT_FROM_WIN32(ERROR_DUP_NAME) ? "analyzer_capture_ambiguous"
+      : hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_RESOURCES_INVALIDATED ||
+        hr == HRESULT_FROM_WIN32(ERROR_TIMEOUT) ? kDeviceChanged
       : "analyzer_no_input";
 }
 }  // namespace
@@ -163,11 +212,12 @@ void AnalyzerCapture::Queue(Packet packet) {
   if (stopping_) return;
   std::lock_guard<std::mutex> lock(mutex_);
   if (stopping_) return;
-  // Bound the bridge to 250 ms. A stall fails instead of leaking memory or
-  // silently joining discontinuous audio. There is only one posted UI wakeup.
+  // Bound the bridge to 250 ms. A stall restarts the capture instead of leaking
+  // memory or silently joining discontinuous audio. There is only one posted UI
+  // wakeup.
   if (packet.rate && queued_samples_ + packet.pcm.size() >
       static_cast<size_t>(packet.rate / 4 * packet.channels)) {
-    packet = Packet{}; packet.error = "analyzer_no_input";
+    packet = Packet{}; packet.error = kInterrupted;
     packets_.clear(); queued_samples_ = 0;
     stopping_ = true; SetEvent(stop_);
   }
@@ -229,14 +279,20 @@ void AnalyzerCapture::Run() {
       // Same word-boundary rule as lib/device/adi2_name.dart.
       static const std::wregex adi_name(
           LR"((^|[^a-z0-9])adi[- ]?2($|[^a-z0-9]))", std::regex::icase);
-      if (!std::regex_search(friendly, adi_name)) continue;
+      const bool named_adi = std::regex_search(friendly, adi_name);
+      const auto wanted_serial = adi_capture::SerialInName(target_name_);
+      if (!named_adi && wanted_serial.empty()) continue;
+      const auto candidate_serial = UsbSerial(properties.Get());
+      // A Windows endpoint may have been renamed by the user. USB identity
+      // still binds it to the selected MIDI device.
+      if (!named_adi && candidate_serial != wanted_serial) continue;
       const std::string candidate_name = Utf8(friendly);
       LPWSTR endpoint_id = nullptr;
       Check(candidate->GetId(&endpoint_id));
       const std::wstring id(endpoint_id);
       CoTaskMemFree(endpoint_id);
       endpoints.push_back(candidate);
-      descriptors.push_back({candidate_name, UsbSerial(properties.Get()), Utf8(id)});
+      descriptors.push_back({candidate_name, candidate_serial, Utf8(id)});
     }
     const auto selected = adi_capture::Select(descriptors, target_name_);
     if (selected.size() > 1) throw HRESULT_FROM_WIN32(ERROR_DUP_NAME);
@@ -271,7 +327,7 @@ void AnalyzerCapture::Run() {
     Handle ready;
     if (!ready.value) throw E_FAIL;
     Check(audio->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-        0, 0, raw, nullptr));
+        kBufferDuration, 0, raw, nullptr));
     Check(audio->SetEventHandle(ready.value));
     ComPtr<IAudioCaptureClient> capture;
     Check(audio->GetService(IID_PPV_ARGS(&capture)));
@@ -283,6 +339,7 @@ void AnalyzerCapture::Run() {
     while (!stopping_) {
       const DWORD wait = WaitForMultipleObjects(2, waits, FALSE, 2000);
       if (wait == WAIT_OBJECT_0) break;
+      if (wait == WAIT_TIMEOUT) { failure = HRESULT_FROM_WIN32(ERROR_TIMEOUT); break; }
       if (wait != WAIT_OBJECT_0 + 1) { failure = E_FAIL; break; }
       UINT32 available = 0;
       failure = capture->GetNextPacketSize(&available);
@@ -308,7 +365,11 @@ void AnalyzerCapture::Run() {
           }
         } catch (...) { capture->ReleaseBuffer(frames); throw; }
         failure = capture->ReleaseBuffer(frames);
-        if (FAILED(failure) || discontinuity) { failure = E_FAIL; break; }
+        if (FAILED(failure)) break;
+        if (discontinuity) {
+          Packet error; error.error = kInterrupted; Queue(std::move(error));
+          return;
+        }
         have_packet = true;
         Queue(std::move(packet));
         failure = capture->GetNextPacketSize(&available);

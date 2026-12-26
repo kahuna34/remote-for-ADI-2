@@ -1,7 +1,11 @@
+import 'package:adi2_remote/analyzer/linux_capture_activity.dart';
 // Each process has one window, so the legacy window API is safe here.
 // ignore_for_file: deprecated_member_use
 
 import 'dart:async';
+
+import 'host_log.dart';
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -32,6 +36,7 @@ import 'desktop_activation.dart';
 import 'package:adi2_remote/desktop/host_interface.dart';
 
 import 'auxiliary_processes.dart';
+import 'window_height.dart';
 
 export 'auxiliary_processes.dart' show DesktopAuxiliaryWindows;
 
@@ -91,6 +96,9 @@ class _AuxiliaryApp extends StatefulWidget {
 
 class _AuxiliaryAppState extends State<_AuxiliaryApp> with WindowListener {
   late final _ctrl = Adi2Controller(
+    host: HostClient(
+      connectionLog: (event) => HostLog.write('Oberfläche: $event'),
+    ),
     windowHost: widget.credentials,
     windowHostLocal: widget.local,
   );
@@ -199,7 +207,7 @@ class _AuxiliaryAppState extends State<_AuxiliaryApp> with WindowListener {
     }).toList();
     final restored = restoreAuxiliaryBounds(bounds, areas);
     if (restored != null) {
-      await windowManager.setBounds(restored);
+      await restoreBounds(windowManager, restored);
     } else {
       await windowManager.setSize(const Size(900, 600));
       await windowManager.center();
@@ -276,6 +284,16 @@ class _AuxiliaryAppState extends State<_AuxiliaryApp> with WindowListener {
   }
 
   @override
+  void onWindowMinimize() {
+    if (Platform.isLinux) LinuxCaptureActivity.setMinimized(true);
+  }
+
+  @override
+  void onWindowRestore() {
+    if (Platform.isLinux) LinuxCaptureActivity.setMinimized(false);
+  }
+
+  @override
   void onWindowClose() => unawaited(_close());
   @override
   void onWindowMove() => _geometryChanged();
@@ -291,7 +309,7 @@ class _AuxiliaryAppState extends State<_AuxiliaryApp> with WindowListener {
   }
 
   Future<void> _storeGeometry() async {
-    final rect = await windowManager.getBounds();
+    final rect = await rememberedBounds(windowManager);
     final bounds = [rect.left, rect.top, rect.width, rect.height];
     if (bounds.any((v) => !v.isFinite) || bounds[2] < 360 || bounds[3] < 300) {
       return;
@@ -333,6 +351,17 @@ class _AuxiliaryAppState extends State<_AuxiliaryApp> with WindowListener {
             listenable: _ctrl.host,
             builder: (context, _) => DesktopHostActions(
               clientCount: 0,
+              onQuit: Platform.isLinux
+                  ? () => unawaited(
+                      DesktopInstance.request(
+                        DesktopInstance.runtimeDirectory,
+                        {
+                          'window': AuxiliaryWindow.device.name,
+                          'method': 'quit',
+                        },
+                      ),
+                    )
+                  : null,
               // Device windows run in their own process; the host process
               // owns pairing and opens its window on request.
               onPair: () => unawaited(

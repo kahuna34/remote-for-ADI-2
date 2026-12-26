@@ -254,6 +254,13 @@ void main() {
           expect(host.sent, contains('analyzer_start'));
           await tester.tap(key('desktop-settings'));
           await tester.pumpAndSettle();
+          expect(
+            find.descendant(
+              of: key('desktop-settings-popover'),
+              matching: find.byWidgetPredicate((w) => w is DropdownButton),
+            ),
+            findsNothing,
+          );
           for (final text in ['Autostart', 'Client koppeln…', 'Updates']) {
             expect(find.text(tr(text)), findsNothing);
           }

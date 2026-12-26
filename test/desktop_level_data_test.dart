@@ -61,7 +61,7 @@ void main() {
 
   for (final variant in Adi2Variant.values) {
     test(
-      'Round 43 ${variant.name}: device-confirmed Phones 1/2 source follows Line',
+      'Round 71c ${variant.name}: Phones source follows Line only on Pro',
       () {
         final c = _Controller(variant);
         addTearDown(c.dispose);
@@ -69,11 +69,11 @@ void main() {
           c.status = statusFrame(mode: mode);
           c.values[Adi2Addr.line << 8 | OutIdx.source] = 1;
           c.values[Adi2Addr.ph12 << 8 | OutIdx.source] = 1;
-          expect(c.outputSourceFollowsLine(Adi2Addr.ph12), isTrue);
+          expect(c.outputSourceFollowsLine(Adi2Addr.ph12), variant.hasInput);
           c.values[Adi2Addr.ph12 << 8 | OutIdx.source] = 2;
           expect(
             c.resolvedOutputSource(Adi2Addr.ph12),
-            c.outputSourceDefinition.options![1],
+            c.outputSourceDefinition.options![variant.isDac ? 2 : 1],
           );
           expect(
             c.resolvedOutputSource(Adi2Addr.line),
@@ -645,26 +645,43 @@ void main() {
     );
   }
 
-  test('Round 43 DAC: stale Phones source cannot contradict Line in meters or status', () {
-    final c = _Controller(Adi2Variant.dac);
-    addTearDown(c.dispose);
-    c.selectedOutput = Adi2Addr.ph12;
-    for (final a in [Adi2Addr.line, Adi2Addr.ph12, Adi2Addr.ph34]) {
-      c.values[a << 8 | OutIdx.loopback] = 2;
-      c.values[a << 8 | OutIdx.source] = 1;
-    }
-    c.values[Adi2Addr.ph12 << 8 | OutIdx.source] = 2;
-    expect(desktopOutputMeterTap(c, Adi2Addr.ph12), 2);
-    expect(desktopOutputMeterHint(c, Adi2Addr.ph12), isNull);
-    final inputs = {for (final row in desktopInputStates(c)) row.id: row};
-    expect(inputs['coax']!.selected, isTrue);
-    expect(inputs['optical']!.selected, isFalse);
-    c.values[Adi2Addr.line << 8 | OutIdx.source] = 3;
-    expect(
-      desktopInputStates(c).firstWhere((row) => row.id == 'usb').selected,
-      isTrue,
-    );
-  });
+  test(
+    'Round 71c DAC: independent Phones source controls meters and status',
+    () {
+      final c = _Controller(Adi2Variant.dac);
+      addTearDown(c.dispose);
+      c.selectedOutput = Adi2Addr.ph12;
+      for (final a in [Adi2Addr.line, Adi2Addr.ph12, Adi2Addr.ph34]) {
+        c.values[a << 8 | OutIdx.loopback] = 2;
+        c.values[a << 8 | OutIdx.source] = 1;
+      }
+      c.values[Adi2Addr.ph12 << 8 | OutIdx.source] = 2;
+      expect(desktopOutputMeterTap(c, Adi2Addr.ph12), isNull);
+      expect(desktopOutputMeterHint(c, Adi2Addr.ph12), 'andere Quelle');
+      expect(desktopOutputMeterTap(c, Adi2Addr.line), 2);
+      final inputs = {for (final row in desktopInputStates(c)) row.id: row};
+      expect(inputs['coax']!.selected, isFalse);
+      expect(inputs['optical']!.selected, isTrue);
+      c.values[Adi2Addr.line << 8 | OutIdx.source] = 3;
+      expect(
+        desktopInputStates(c).firstWhere((row) => row.id == 'usb').selected,
+        isFalse,
+      );
+      c.status = statusFrame(io: 2 | 8 | 16); // Optical receiver locked/synced.
+      expect(desktopOutputSync(c, Adi2Addr.ph12), (
+        source: 'SPDIF',
+        synced: true,
+      ));
+      expect(desktopOutputSync(c, Adi2Addr.line), isNull);
+      c.values[Adi2Addr.ph12 << 8 | OutIdx.source] = 3;
+      expect(desktopOutputMeterTap(c, Adi2Addr.ph12), 2);
+      expect(desktopOutputMeterHint(c, Adi2Addr.ph12), isNull);
+      expect(
+        desktopInputStates(c).firstWhere((row) => row.id == 'usb').selected,
+        isTrue,
+      );
+    },
+  );
 
   test('DAC: gemeinsamer Loopback für alle Ausgänge mit gleicher Quelle', () {
     final c = _Controller(Adi2Variant.dac);
@@ -674,8 +691,7 @@ void main() {
       c.values[a << 8 | OutIdx.loopback] = 2;
       c.values[a << 8 | OutIdx.source] = 1;
     }
-    final active = dacLoopbackAddress(c);
-    expect(active, isNotNull);
+    final active = dacLoopbackAddress(c)!;
     for (final a in outputs) {
       expect(desktopOutputMeterDerived(c, a), isFalse);
       expect(desktopOutputMeterTap(c, a), 2);
@@ -683,15 +699,14 @@ void main() {
       expect(desktopOutputMeterHint(c, a), isNull);
     }
     // Andere Quelle als der aktive Ausgang: kein Pegel, Hinweis.
-    // Round 43: Phones 1/2 cannot have an independent source. Exercise the
-    // unchanged mismatch rule with Line or Phones 3/4 instead.
-    final other = outputs.firstWhere((a) => a != active && a != Adi2Addr.ph12);
-    c.values[other << 8 | OutIdx.source] = 2;
-    expect(desktopOutputMeterTap(c, other), isNull);
-    expect(desktopOutputMeterHint(c, other), 'andere Quelle');
-    expect(desktopOutputMeterTap(c, active!), 2);
-    c.values[other << 8 | OutIdx.source] = 1;
-    // pre FX bildet EQ/Lautstärke nicht ab, Aus liefert nichts.
+    for (final other in outputs.where((a) => a != active)) {
+      c.values[other << 8 | OutIdx.source] = 2;
+      expect(desktopOutputMeterTap(c, other), isNull);
+      expect(desktopOutputMeterHint(c, other), 'andere Quelle');
+      expect(desktopOutputMeterTap(c, active), 2);
+      c.values[other << 8 | OutIdx.source] = 1;
+    }
+    // pre FX bildet EQ/Lautstärke nicht ab.
     for (final a in [Adi2Addr.line, Adi2Addr.ph12, Adi2Addr.ph34]) {
       c.values[a << 8 | OutIdx.loopback] = 1;
     }
@@ -700,7 +715,31 @@ void main() {
     for (final a in [Adi2Addr.line, Adi2Addr.ph12, Adi2Addr.ph34]) {
       c.values[a << 8 | OutIdx.loopback] = 0;
     }
-    expect(desktopOutputMeterHint(c, active), 'Pegel nur mit Loopback');
+    // Seit Runde 72b liefert Aus bei SPDIF/Rec das Eingangssignal über USB.
+    for (final source in [1, 2, 4, 5]) {
+      for (final a in outputs) {
+        c.values[a << 8 | OutIdx.source] = source;
+      }
+      for (final a in outputs) {
+        expect(desktopOutputMeterInput(c, a), isTrue);
+        expect(desktopOutputMeterDerived(c, a), isFalse);
+        expect(desktopOutputMeterTap(c, a), 0);
+        expect(desktopOutputMeterPair(c, a), 0);
+        expect(desktopOutputMeterHint(c, a), isNull);
+      }
+    }
+    // USB/Auto ohne Loopback liefert weiterhin keinen zuordenbaren Pegel.
+    for (final source in [0, 3]) {
+      for (final a in outputs) {
+        c.values[a << 8 | OutIdx.source] = source;
+      }
+      for (final a in outputs) {
+        expect(desktopOutputMeterInput(c, a), isFalse);
+        expect(desktopOutputMeterTap(c, a), isNull);
+        expect(desktopOutputMeterPair(c, a), isNull);
+        expect(desktopOutputMeterHint(c, a), 'Pegel nur mit Loopback');
+      }
+    }
   });
 
   for (final variant in Adi2Variant.values) {

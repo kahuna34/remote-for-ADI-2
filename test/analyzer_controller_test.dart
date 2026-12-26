@@ -15,11 +15,13 @@ void main() {
   const method = MethodChannel('adi2/analyzer');
   const events = MethodChannel('adi2/analyzer/events');
   final calls = <String>[];
+  final eventCalls = <String>[];
   var allowed = true;
   setUp(() async {
     SharedPreferences.setMockInitialValues({'analyzer_ballistics': 'medium'});
     await AppSettings.instance.load();
     calls.clear();
+    eventCalls.clear();
     allowed = true;
     binding.defaultBinaryMessenger.setMockMethodCallHandler(method, (
       call,
@@ -32,10 +34,12 @@ void main() {
       }
       return null;
     });
-    binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      events,
-      (_) async => null,
-    );
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(events, (
+      call,
+    ) async {
+      eventCalls.add(call.method);
+      return null;
+    });
   });
   tearDown(() {
     binding.defaultBinaryMessenger.setMockMethodCallHandler(method, null);
@@ -58,6 +62,47 @@ void main() {
     'clipped': [false, false],
     'seconds': 0.5,
   };
+  testWidgets(
+    'Local capture stop, restart and disposal complete inside the widget zone',
+    (tester) async {
+      final c = AnalyzerController();
+      await c.setActive(true);
+      await c.setActive(false);
+      await c.setActive(true);
+      expect(calls.where((method) => method == 'start'), hasLength(2));
+      expect(calls.where((method) => method == 'stop'), hasLength(1));
+      expect(eventCalls.where((method) => method == 'listen'), hasLength(1));
+      c.dispose();
+      await c.setActive(false); // Drain the disposal barrier without a pump.
+      await tester.pump();
+      expect(calls.where((method) => method == 'stop'), hasLength(2));
+      expect(eventCalls.where((method) => method == 'cancel'), hasLength(1));
+    },
+    timeout: const Timeout(Duration(seconds: 10)),
+  );
+
+  test('Round 70: demo exit, USB selection and topology changes restart capture without rebuilding', () async {
+    final c = AnalyzerController();
+    await c.setHostSource(null, deviceIdentity: ('demo', ''), available: false);
+    await c.setActive(true);
+    expect(calls, isEmpty);
+    await c.setHostSource(null, deviceIdentity: ('usb-a', 'a'));
+    expect(calls.where((m) => m == 'start'), hasLength(1));
+    await c.setHostSource(null, deviceIdentity: ('usb-b', 'a|b'));
+    expect(calls.where((m) => m == 'stop'), hasLength(1));
+    expect(calls.where((m) => m == 'start'), hasLength(2));
+    await c.setHostSource(null, deviceIdentity: ('usb-b', 'b'));
+    expect(calls.where((m) => m == 'start'), hasLength(3));
+    await c.setHostSource(null, deviceIdentity: ('usb-b', 'b'));
+    expect(calls.where((m) => m == 'start'), hasLength(3));
+    expect(eventCalls.where((m) => m == 'listen'), hasLength(1));
+    expect(eventCalls.where((m) => m == 'cancel'), isEmpty);
+    await c.setActive(false);
+    c.dispose();
+    await c.setActive(false);
+    expect(eventCalls.where((m) => m == 'cancel'), hasLength(1));
+  });
+
   test(
     'Round 56: ambiguous device event clears data and preserves the error code',
     () async {

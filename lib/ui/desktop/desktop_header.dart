@@ -24,7 +24,10 @@ class _DesktopHeader extends StatelessWidget {
     }
 
     final deviceMenu =
-        !ctrl.offline &&
+        (ctrl.offline &&
+            ctrl.demoDevices.isNotEmpty &&
+            ((actions?.devices.isNotEmpty ?? false) ||
+                ctrl.devices.isNotEmpty)) ||
         (ctrl.usesLocalHost
             ? actions != null &&
                   actions.devices.length > 1 &&
@@ -32,11 +35,55 @@ class _DesktopHeader extends StatelessWidget {
             : ctrl.viaHost &&
                   ctrl.host.credentials?.targetDevice == null &&
                   ctrl.host.devices.length > 1);
+    const brandWidth = 200.0;
+    final deviceWidth = deviceMenu ? 230.0 : 156.0;
+    final signalWidth = deviceMenu ? 126.0 : 200.0;
+    double textWidth(String text, TextStyle style) {
+      final painter = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: 1,
+      )..layout();
+      final width = painter.width.ceilToDouble();
+      painter.dispose();
+      return width;
+    }
+
+    final hostWidth =
+        textWidth(
+          ctrl.usesLocalHost ? 'HOST' : 'CLIENT',
+          dts(10, weight: 700, spacing: 1),
+        ) +
+        18; // Padding and border.
+    final buttonStyle = dts(11, weight: 600, spacing: 0);
+    // Icon (16), gap (8), horizontal padding (20).
+    final pairWidth = textWidth(tr('Client koppeln'), buttonStyle) + 44;
+    final exitWidth = textWidth(tr('Beenden'), buttonStyle) + 44;
+    // Cover/controls/gaps (196) plus a readable minimum for the track text (64).
+    const playerWidth = 260.0;
+    final singleRowWidth =
+        math.max(
+          1320.0,
+          40 +
+              brandWidth +
+              deviceWidth +
+              signalWidth +
+              3 * 16 +
+              24 +
+              playerWidth +
+              hostWidth +
+              12 +
+              (kIsWeb ? 0 : 120 + 16 + pairWidth + 16) +
+              32,
+        ) +
+        (ctrl.offline ? 8 + exitWidth : 0);
     return LayoutBuilder(
       builder: (context, box) {
-        final twoRows = box.maxWidth < (ctrl.offline ? 1600 : 1400);
+        // Demo adds only the exit button and its gap to the required width.
+        final twoRows = box.maxWidth < singleRowWidth;
         final brand = SizedBox(
-          width: 200,
+          width: brandWidth,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -52,7 +99,7 @@ class _DesktopHeader extends StatelessWidget {
           ),
         );
         final device = SizedBox(
-          width: deviceMenu ? 230 : 156,
+          width: deviceWidth,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -60,7 +107,8 @@ class _DesktopHeader extends StatelessWidget {
               DesktopDeviceChoice(
                 key: const ValueKey('desktop-header-device-choice'),
                 host: ctrl.viaHost && !ctrl.usesLocalHost ? ctrl.host : null,
-                local: ctrl.usesLocalHost && !ctrl.offline,
+                local: ctrl.usesLocalHost,
+                controller: ctrl,
                 child: Text(
                   ctrl.deviceLabel,
                   maxLines: 1,
@@ -72,7 +120,7 @@ class _DesktopHeader extends StatelessWidget {
           ),
         );
         final signal = SizedBox(
-          width: deviceMenu ? 126 : 200,
+          width: signalWidth,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -169,6 +217,7 @@ class _DesktopHeader extends StatelessWidget {
           child: Container(
             key: ValueKey(ctrl.usesLocalHost ? 'host-badge' : 'client-badge'),
             height: 24,
+            width: hostWidth,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             alignment: Alignment.center,
             decoration: BoxDecoration(
@@ -211,7 +260,7 @@ class _DesktopHeader extends StatelessWidget {
           onPressed: actions?.onPair,
           style: OutlinedButton.styleFrom(
             minimumSize: const Size(0, 28),
-            fixedSize: const Size.fromHeight(28),
+            fixedSize: Size(pairWidth, 28),
             padding: const EdgeInsets.symmetric(horizontal: 10),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             foregroundColor: Palette.text,
@@ -221,11 +270,7 @@ class _DesktopHeader extends StatelessWidget {
             ),
           ),
           icon: const Icon(Icons.devices_outlined, size: 16),
-          label: Text(
-            tr('Client koppeln'),
-            maxLines: 1,
-            style: dts(11, weight: 600),
-          ),
+          label: Text(tr('Client koppeln'), maxLines: 1, style: buttonStyle),
         );
         final settings = Builder(
           builder: (anchorContext) => IconButton(
@@ -259,11 +304,27 @@ class _DesktopHeader extends StatelessWidget {
             const SizedBox(width: 16),
           ],
           settings,
-          if (ctrl.offline)
-            TextButton(
+          if (ctrl.offline) ...[
+            const SizedBox(width: 8),
+            FilledButton.icon(
+              key: const ValueKey('desktop-demo-exit'),
               onPressed: ctrl.leaveOffline,
-              child: Text(tr('Beenden')),
+              style: FilledButton.styleFrom(
+                backgroundColor: Palette.red,
+                foregroundColor: Colors.white,
+                minimumSize: const Size(0, 28),
+                fixedSize: Size(exitWidth, 28),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                textStyle: buttonStyle,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(7),
+                ),
+              ),
+              icon: const Icon(Icons.logout, size: 16),
+              label: Text(tr('Beenden'), maxLines: 1),
             ),
+          ],
         ];
         return SizedBox(
           key: const ValueKey('desktop-header'),

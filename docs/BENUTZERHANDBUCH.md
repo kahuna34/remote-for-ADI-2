@@ -1,6 +1,6 @@
 # Remote for ADI-2 — Benutzerhandbuch
 
-Version **1.4.1 (13)** · [Projektübersicht](README.de.md) · [English](USER_GUIDE.md)
+Version **1.4.2 (14)** · [Projektübersicht](README.de.md) · [English](USER_GUIDE.md)
 
 Dieses Handbuch beschreibt die aktuelle App. Die verfügbaren Regler hängen vom gewählten Modell und den vom Gerät gemeldeten Werten ab. Die Screenshots zeigen Android-Geräte mit englischer Oberfläche. Getestet ist die App mit allen unterstützten ADI-2-Modellen auf Android-Smartphone und Android-Tablet sowie mit dem ADI-2 DAC am Mac, auch über den Host. Die Player-Anbindung nutzt auf Android die aktive Mediensitzung, auf dem iPhone Apple Music und über einen Host den Computer-Player.
 
@@ -75,7 +75,7 @@ Hängt der ADI-2 per USB an einem Mac oder Windows-PC, bietet **Remote for ADI-2
 
 ### Host installieren und starten
 
-Unter Windows **Remote-for-ADI-2-Host-Windows-Setup-1.4.0.exe** ausführen. Der Host wird nur für das eigene Benutzerkonto installiert und braucht keine Administratorrechte. Gestartet wird er am Ende der Installation oder jederzeit über das Startmenü (**Alle Apps → Remote for ADI-2 Host**). Entfernt wird er unter **Einstellungen → Apps → Installierte Apps**; dabei fragt die Deinstallation, ob auch Einstellungen und Kopplungen gelöscht werden sollen. Auf dem Mac die App in den Ordner Programme ziehen; entfernt wird sie durch Löschen aus Programme.
+Unter Windows **Remote-for-ADI-2-Host-Windows-Setup-1.4.2.exe** ausführen. Der Host wird nur für das eigene Benutzerkonto installiert und braucht keine Administratorrechte. Gestartet wird er am Ende der Installation oder jederzeit über das Startmenü (**Alle Apps → Remote for ADI-2 Host**). Entfernt wird er unter **Einstellungen → Apps → Installierte Apps**; dabei fragt die Deinstallation, ob auch Einstellungen und Kopplungen gelöscht werden sollen. Auf dem Mac die App in den Ordner Programme ziehen; entfernt wird sie durch Löschen aus Programme.
 
 Beim normalen Start öffnet sich die Oberfläche. Das Symbol sitzt am Mac in der Menüleiste, unter Windows im Infobereich der Taskleiste, gegebenenfalls hinter dem Pfeil (^). Linksklick öffnet die Oberfläche, Rechtsklick das Menü. Das Fenster zu schließen blendet es aus; der Host und bestehende Smartphone-Verbindungen laufen weiter. Ein erneuter Programmstart holt die laufende Oberfläche nach vorn. Autostart öffnet kein Fenster. **Beenden** im Symbolmenü beendet das Programm.
 
@@ -136,6 +136,14 @@ Die Wahl bleibt gespeichert und lässt sich auch in den App-Einstellungen änder
 
 **App-Einstellungen → Analyzer-Bildrate** bietet **30 / 60 fps**, Standard **30**. Die Wahl gilt für den lokalen Analyzer der Desktop-Oberfläche auf Mac, Windows und Linux, einschließlich des Analyzer-Fensters. Bei Verbindung mit einem anderen Host und bei Smartphones bleibt dessen bisherige Bildrate erhalten. 30 fps senkt die Rechenlast.
 
+Ist am Gerät **Toggle** eingerichtet (DAC: **Mute Line when** = Toggle Ph/Line oder Toggle Plugged; Pro: Toggle Phones/Line nicht Aus), erscheint neben der Überschrift **Ausgänge** ein Knopf **Toggle**. Er schaltet wie ein Druck auf VOLUME am Gerät um; die App folgt dem Gerätezustand.
+
+**Demo-Modus** unten links startet jederzeit ein Demo-Gerät. Demo-Geräte stehen in der Geräteauswahl neben echten Geräten und lassen sich über das Menü beenden oder entfernen; vorbereitete Einstellungen bleiben gespeichert. Im Demo-Modus ist der Analyzer nicht verfügbar.
+
+Fenster schließen blendet den Host nur aus. Ganz beenden: unter Linux mit **Host beenden** unten links, sonst mit **Beenden** im Menü des Tray- bzw. Menüleistensymbols. Ein erneuter Start bei laufendem Host holt das vorhandene Fenster nach vorne.
+
+Mausrad an Fadern: eine Raste ist ein Schritt, schnelleres Drehen beschleunigt. Lauter per Mausrad ist je Bewegung begrenzt.
+
 ### Anderen Computer steuern
 
 Beide Computer müssen im selben Netzwerk sein. Auf dem Rechner mit dem per USB angeschlossenen ADI-2 den Host starten und **Client koppeln…** im Symbolmenü öffnen. Auf dem steuernden Rechner über **HOST** bzw. **CLIENT** die Seite **Über Host verbinden** öffnen, den anderen Rechner auswählen und dessen Code eingeben. Danach steuert die Oberfläche dessen ADI-2; Analyzer und Player stammen ebenfalls von dort. Die Anzeige wechselt zu **CLIENT** in Blau. **Dieser Rechner** in der Host-Auswahl kehrt zum eigenen Host zurück; dessen Eintrag wird dann als aktiv markiert.
@@ -167,6 +175,12 @@ Am Mac beim ersten Start des Host-Analyzers die Mikrofonberechtigung für **Remo
 Den ADI-2 per USB anschließen und **MIDI Control → ON** einschalten. Der normale Start öffnet die Oberfläche; das Fenster zu schließen lässt das Programm im Tray weiterlaufen. Rechtsklick auf das Symbol öffnet das Menü mit **Oberfläche öffnen**, **Client koppeln…**, Autostart und **Beenden**. Autostart startet nur im Hintergrund. Smartphone-Kopplung und Host zu Host funktionieren wie im [Host-Kapitel](#steuerung-über-einen-computer-host).
 
 Der Analyzer nimmt das gewählte ADI-2-USB-Paar über **PipeWire/PulseAudio** auf. Für den Vergleich mit dem Gerätedisplay Loopback **post FX** und Balken mit **1/3 Oktave** wählen. **post −6 dB** zeigt 6 dB weniger. Die Aufnahme ist bitgenau; eine Kalibrierung ist unter Linux nicht nötig und wird nicht angeboten. Die lokale Desktop-Bildrate ist auf **30 / 60 fps** einstellbar. Die Player-Steuerung verwendet **MPRIS** und benötigt einen Player, der diese Schnittstelle unterstützt, etwa VLC.
+
+### Samplingrate unter Linux
+
+Digitale Quellen (SPDIF coax/optisch) lassen sich über USB nur messen, wenn USB- und SPDIF-Samplingrate gleich sind. Weichen sie ab, zeigt der Analyzer einen Hinweis wie **Samplingrate: SPDIF 44,1 ≠ USB 48 kHz**; ein Klick darauf passt die USB-Rate an. Das Zahnradmenü bietet **USB-Samplingrate** (Automatisch oder feste Rate) und **An SPDIF-Samplingrate anpassen**.
+
+Jede Änderung wird vorher bestätigt. Beim **ADI-2 DAC** ändert sich nur die Rate des DAC; die Samplingrate des PCs bleibt gleich, Musik vom PC wird für den DAC umgerechnet. Mit Quelle USB oder Auto folgt der DAC wieder der Rate des PCs, sobald kein Programm ihn nutzt. Bei den Pro-Modellen wird die Rate für den ganzen PC umgestellt. Andere Programme haben immer Vorrang: Solange Programme den DAC (bei Pro-Modellen: Audio) nutzen, ändert die App die Rate nicht und nennt sie. Ändert ein anderes Programm die Rate, übernimmt die App sie.
 
 ## Ausgänge
 
@@ -794,6 +808,8 @@ Unter Linux erfolgt die Aufnahme über PipeWire/PulseAudio; Details stehen im [L
 Die Analyzer-Quellenwahl zeigt die verfügbaren USB-Paare und deren Belegung, etwa **5/6 · Phones 3/4 post**. Beim DAC wählen Sie nur die gemeinsame **Loopback-Quelle**: **Aus**, **pre FX**, **post FX** oder **post −6 dB**. Eine Ausgangswahl entfällt; ein Ausgangswechsel schreibt keinen neuen Loopback-Wert. Welcher Ausgang bei post FX abgegriffen wird, ist noch nicht gemessen. Bei Pro / 2/4 wählen Sie **Automatisch (aktiver Ausgang)** oder einen bestimmten Ausgang und die Loopback-Quelle. Jedes USB-Paar darf nur ein Ausgang belegen: Eine konkurrierende Route wird zuerst ausgeschaltet und dies kurz gemeldet; Routen auf anderen Paaren bleiben erhalten. Loopback auf USB 1/2 ersetzt dort die Aufnahme des Analogeingangs und erfordert bei Pro / 2/4 beim ersten Verwenden eine Bestätigung. Loopback wird nur durch eine ausdrückliche Änderung am Gerät, im Source-Menü oder in der Analyzer-Quellenwahl geändert. **Automatisch** verwendet den aktuell gewählten Ausgang als Ziel einer solchen Analyzer-Änderung; ein Ausgangswechsel, Rückmeldungen und erneutes Öffnen ändern keine bestehende Route. Die Informationszeile nennt Route und Aufnahme-Sample-Rate; beim DAC wird die gemeinsame Quelle ohne Ausgangszuordnung angezeigt.
 
 Für den Vergleich mit dem Analyzer im Gerätedisplay **post FX** verwenden: Das Display misst nach EQ/Effekten. Der Loopback-Abgriff liegt vor Volume; Loudness bleibt von der Lautstärke abhängig. **pre FX** lässt die Effekte aus, **post −6 dB** zeigt im App-Analyzer 6 dB weniger. Horizontale Geräte-Pegelmesser können einen anderen Abgriff zeigen.
+
+Beim ADI-2 DAC lässt sich der SPDIF-Eingang mit **USB (Rec coax)** oder **USB (Rec opt.)** und Loopback **Aus** messen. Am Ausgang ist dann die USB-Wiedergabe zu hören, nicht das SPDIF-Signal; USB- und SPDIF-Samplingrate müssen gleich sein. Ist die Quelle eines Ausgangs nicht USB, zeigen Analyzer und Pegelanzeigen, dass Wiedergabe vom Computer dort nicht zu hören ist.
 
 ### Anzeige und Messwerte
 

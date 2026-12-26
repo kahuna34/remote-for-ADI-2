@@ -309,10 +309,69 @@ void main() {
       );
 
       testWidgets(
-        'Round 43 ${variant.name}: Phones 1/2 has live follow text, no source picker at $size',
+        'Round 71c ${variant.name}: Phones has ${variant.isDac ? 'its own source picker' : 'live follow text, no source picker'} at $size',
         (tester) async {
           final c = await show(tester, variant, size);
           const a = Adi2Addr.ph12;
+          if (variant.isDac) {
+            for (final page in ['overview', 'outputs']) {
+              await tester.tap(key('desktop-nav-$page'));
+              await pumpDesktopIo(tester);
+              await tester.tap(key('desktop-channel-$a'));
+              await tester.pumpAndSettle();
+              for (final language in AppLanguage.values) {
+                AppLang.instance.language = language;
+                c.values[a << 8 | OutIdx.source] = 3; // Phones: USB.
+                for (final lineSource in <int?>[1, 2, 0, null]) {
+                  if (lineSource == null) {
+                    c.values.remove(Adi2Addr.line << 8 | OutIdx.source);
+                  } else {
+                    c.values[Adi2Addr.line << 8 | OutIdx.source] = lineSource;
+                  }
+                  c.notifyListeners();
+                  await tester.pumpAndSettle();
+                  expect(
+                    key('desktop-choice-$a-${OutIdx.source}'),
+                    findsOneWidget,
+                  );
+                  expect(key('desktop-follow-source-$a'), findsNothing);
+                  expect(
+                    tester.widget<Text>(key('desktop-channel-source-$a')).data,
+                    '${tr('Quelle')} · USB',
+                  );
+                }
+                c.values[Adi2Addr.line << 8 | OutIdx.source] = 1;
+                c.notifyListeners();
+                await tester.pumpAndSettle();
+                await tester.tap(key('desktop-choice-$a-${OutIdx.source}'));
+                await tester.pumpAndSettle();
+                for (var raw = 0; raw <= c.outputSourceDefinition.max; raw++) {
+                  expect(
+                    tester
+                        .widget<OutlinedButton>(
+                          key('desktop-source-option-$a-$raw'),
+                        )
+                        .onPressed,
+                    isNotNull,
+                  );
+                }
+                expect(find.byType(DesktopLoopbackFlow), findsOneWidget);
+                c.writes.clear();
+                await tester.tap(key('desktop-source-option-$a-2'));
+                await tester.pumpAndSettle();
+                expect(c.writes, [(a, OutIdx.source, 2)]);
+                expect(c.value(Adi2Addr.line, OutIdx.source), 1);
+                expect(
+                  tester.widget<Text>(key('desktop-channel-source-$a')).data,
+                  '${tr('Quelle')} · Optical',
+                );
+                Navigator.of(tester.element(key('desktop-popup'))).pop();
+                await tester.pumpAndSettle();
+                expect(tester.takeException(), isNull);
+              }
+            }
+            return;
+          }
           for (final page in ['overview', 'outputs']) {
             await tester.tap(key('desktop-nav-$page'));
             await pumpDesktopIo(tester);
@@ -393,7 +452,7 @@ void main() {
     }
 
     test(
-      'Round 43 ${variant.name}: follow rule ignores mode, Dual Phones and stale sources',
+      'Round 71c ${variant.name}: Phones source independence depends only on model',
       () async {
         final c = Adi2Controller();
         addTearDown(c.dispose);
@@ -407,19 +466,28 @@ void main() {
           c.status = status;
           for (final dual in [0, 1]) {
             c.set(Adi2Addr.device, 8, dual);
-            expect(c.outputSourceFollowsLine(Adi2Addr.ph12), isTrue);
+            expect(c.outputSourceFollowsLine(Adi2Addr.ph12), variant.hasInput);
             final previous = c.value(Adi2Addr.ph12, OutIdx.source);
+            final lineSource = c.value(Adi2Addr.line, OutIdx.source);
             for (var raw = 0; raw <= c.outputSourceDefinition.max; raw++) {
               expect(
                 c.isParamValueDisabled(Adi2Addr.ph12, OutIdx.source, raw),
-                isTrue,
+                variant.hasInput,
+              );
+              expect(
+                c.sourceDisabledReason(Adi2Addr.ph12, raw),
+                variant.hasInput ? tr('Folgt Line Out') : isNull,
               );
               c.set(Adi2Addr.ph12, OutIdx.source, raw);
-              expect(c.value(Adi2Addr.ph12, OutIdx.source), previous);
+              expect(
+                c.value(Adi2Addr.ph12, OutIdx.source),
+                variant.isDac ? raw : previous,
+              );
+              expect(c.value(Adi2Addr.line, OutIdx.source), lineSource);
             }
             expect(
               c.resolvedOutputSource(Adi2Addr.ph12, raw: 2),
-              c.resolvedOutputSource(Adi2Addr.line),
+              variant.isDac ? 'Optical' : c.resolvedOutputSource(Adi2Addr.line),
             );
             expect(
               c.outputSourceFollowsLine(Adi2Addr.ph34),
@@ -431,18 +499,30 @@ void main() {
     );
 
     test(
-      'Round 43 ${variant.name}: localized follow text uses Line, never stale Phones data',
+      'Round 71c ${variant.name}: localized Phones source uses the correct output',
       () {
         final c = _Controller(variant);
         addTearDown(c.dispose);
         c.values[Adi2Addr.ph12 << 8 | OutIdx.source] = 2;
         for (final language in AppLanguage.values) {
           AppLang.instance.language = language;
+          if (variant.isDac) {
+            for (final line in <int?>[1, 0, null]) {
+              if (line == null) {
+                c.values.remove(Adi2Addr.line << 8 | OutIdx.source);
+              } else {
+                c.values[Adi2Addr.line << 8 | OutIdx.source] = line;
+              }
+              expect(c.formatOutputSource(Adi2Addr.ph12), 'Optical');
+              expect(c.formatOutputSource(Adi2Addr.ph12, raw: 1), 'SPDIF coax');
+            }
+            continue;
+          }
           c.values[Adi2Addr.line << 8 | OutIdx.source] = 1;
           final prefix = language == AppLanguage.de
               ? 'folgt Line Out'
               : 'follows Line Out';
-          final source = variant.isDac ? 'SPDIF coax' : 'AES';
+          const source = 'AES';
           expect(c.formatOutputSource(Adi2Addr.ph12), '$prefix → $source');
           expect(
             c.formatOutputSource(Adi2Addr.ph12, raw: 2),
@@ -458,7 +538,7 @@ void main() {
 
     for (final platform in [TargetPlatform.macOS, TargetPlatform.android]) {
       testWidgets(
-        'Round 43 ${variant.name}: shared ParamTile is read-only follow text on $platform',
+        'Round 71c ${variant.name}: shared ParamTile ${variant.isDac ? 'edits Phones source' : 'is read-only follow text'} on $platform',
         (tester) async {
           final c = _Controller(variant);
           addTearDown(c.dispose);
@@ -481,6 +561,24 @@ void main() {
                 ),
               );
               await tester.pumpAndSettle();
+              if (variant.isDac) {
+                c.writes.clear();
+                if (platform == TargetPlatform.macOS) {
+                  final picker = find.byType(DesktopDropdown<int>);
+                  expect(picker, findsOneWidget);
+                  await tester.tap(picker);
+                  await tester.pumpAndSettle();
+                  await tester.tap(find.text('Optical'));
+                } else {
+                  expect(find.byType(ParamChoices), findsOneWidget);
+                  await tester.tap(find.text('Optical'));
+                }
+                await tester.pumpAndSettle();
+                expect(c.writes, [(Adi2Addr.ph12, OutIdx.source, 2)]);
+                expect(c.value(Adi2Addr.line, OutIdx.source), source);
+                expect(tester.takeException(), isNull);
+                continue;
+              }
               final label = find.text(c.formatOutputSource(Adi2Addr.ph12));
               expect(label, findsOneWidget);
               expect(

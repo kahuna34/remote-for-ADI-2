@@ -45,7 +45,8 @@ class _Midi implements MidiCommand {
 }
 
 class _Host extends HostClient {
-  bool online = false, fail = false, missing = false;
+  _Host({super.connectionLog});
+  bool online = false, fail = false, missing = false, failAfterConnect = false;
   Completer<void>? pending;
   final connections = <HostCredentials>[];
   @override
@@ -61,6 +62,7 @@ class _Host extends HostClient {
     if (fail) throw StateError('Host antwortet nicht');
     if (missing) throw const FormatException('usb_missing');
     online = true;
+    if (failAfterConnect) throw StateError('initial status failed');
     deviceName = 'ADI-2 Pro';
     notifyListeners();
   }
@@ -99,6 +101,122 @@ void main() {
   setUpAll(loadDesktopFonts);
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  for (final auxiliary in [false, true]) {
+    testWidgets('Desktop reconnect backs off through failures while hidden '
+        '(${auxiliary ? 'device window' : 'main window'})', (tester) async {
+      final events = <String>[];
+      final host = _Host(connectionLog: events.add);
+      final target = local.forDevice('dac');
+      final ctrl = auxiliary
+          ? Adi2Controller(
+              host: host,
+              windowHost: target,
+              windowHostLocal: true,
+            )
+          : Adi2Controller(localHost: target, host: host);
+      await ctrl.start();
+      expect(host.connections, hasLength(1));
+      host.packets.add(
+        buildSetParams(0x72, [const Adi2Param(3, OutIdx.volume, -500)]).single
+          ..[5] = Adi2Cmd.paramsToRemote,
+      );
+      expect(ctrl.isConnected, isTrue);
+      ctrl.setHostForeground(false);
+      host.online = false;
+      host.error = 'Host antwortet nicht';
+      host.fail = true;
+      host.notifyListeners();
+      expect(ctrl.hostReconnecting, isTrue);
+      await tester.pump(const Duration(milliseconds: 299));
+      expect(host.connections, hasLength(1));
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(host.connections, hasLength(2));
+      await tester.pump(const Duration(milliseconds: 599));
+      expect(host.connections, hasLength(2));
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(host.connections, hasLength(3));
+      await tester.pump(const Duration(milliseconds: 1200));
+      expect(host.connections, hasLength(4));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(seconds: 2));
+        expect(host.connections, hasLength(5 + i));
+      }
+      host.fail = false;
+      await tester.pump(const Duration(seconds: 2));
+      expect(host.connected, isTrue);
+      expect(host.connections.every((c) => c.targetDevice == 'dac'), isTrue);
+      expect(
+        events.where((e) => e.startsWith('Verbindungsversuch (')),
+        hasLength(15),
+      );
+      ctrl.dispose();
+      await tester.pump(const Duration(seconds: 3));
+    });
+  }
+
+  testWidgets(
+    'Desktop retries initial connection failures and cancels on pause',
+    (tester) async {
+      final host = _Host()..fail = true;
+      final ctrl = Adi2Controller(localHost: local, host: host);
+      await ctrl.start();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(host.connections, hasLength(2));
+      await ctrl.pauseHost();
+      await tester.pump(const Duration(seconds: 10));
+      expect(host.connections, hasLength(2));
+      host.fail = false;
+      await ctrl.resumeHost();
+      expect(host.connected, isTrue);
+      ctrl.dispose();
+    },
+  );
+
+  testWidgets(
+    'Failure after authentication closes stale transport before retry',
+    (tester) async {
+      final host = _Host()..failAfterConnect = true;
+      final ctrl = Adi2Controller(localHost: local, host: host);
+      await ctrl.start();
+      expect(host.connected, isFalse);
+      host.failAfterConnect = false;
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(host.connections, hasLength(2));
+      expect(host.connected, isTrue);
+      ctrl.disconnect();
+      await tester.pump(const Duration(seconds: 10));
+      expect(host.connections, hasLength(2));
+      ctrl.dispose();
+    },
+  );
+
+  testWidgets('Desktop retries again after the device sync bridge expires', (
+    tester,
+  ) async {
+    final host = _Host();
+    final ctrl = Adi2Controller(localHost: local, host: host);
+    await ctrl.start();
+    host.packets.add(
+      buildSetParams(0x72, [const Adi2Param(3, OutIdx.volume, -500)]).single
+        ..[5] = Adi2Cmd.paramsToRemote,
+    );
+    host.online = false;
+    host.error = 'Host antwortet nicht';
+    host.notifyListeners();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(host.connections, hasLength(2));
+    expect(host.connected, isTrue);
+    expect(ctrl.hostReconnecting, isTrue);
+    // Authentication alone is insufficient; no device readback arrives.
+    await tester.pump(const Duration(milliseconds: 9700));
+    expect(host.connected, isFalse);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(host.connections, hasLength(3));
+    expect(host.connected, isTrue);
+    ctrl.dispose();
+    await tester.pump(const Duration(seconds: 3));
+  });
 
   test('Local default, remote choice and return persist without storing the private local key', () async {
     final selection = DesktopHostSelection(local);

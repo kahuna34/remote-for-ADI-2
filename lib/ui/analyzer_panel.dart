@@ -1,3 +1,8 @@
+import 'linux_audio_settings.dart';
+import '../analyzer/dac_spdif_input.dart';
+
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+
 import 'desktop/desktop_popup.dart';
 import '../desktop/host_interface.dart';
 import '../desktop/desktop_windows.dart';
@@ -277,15 +282,7 @@ class _AnalyzerPanelState extends State<AnalyzerPanel>
   }
 
   void _syncSource() {
-    final device = widget.deviceController;
-    _controller.bindDeviceController(device);
-    unawaited(
-      _controller.setHostSource(
-        device != null && (device.viaHost || device.embeddedHost)
-            ? device.host
-            : null,
-      ),
-    );
+    unawaited(_controller.setDeviceSource(widget.deviceController));
   }
 
   void _deviceChanged() {
@@ -337,7 +334,10 @@ class _AnalyzerPanelState extends State<AnalyzerPanel>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _current = ModalRoute.isCurrentOf(context) ?? true;
+    _current =
+        (ModalRoute.isCurrentOf(context) ?? true) &&
+        (defaultTargetPlatform != TargetPlatform.linux ||
+            TickerMode.valuesOf(context).enabled);
     _windows = DesktopWindowScope.maybeOf(context);
     _updateActivity();
     MediaQuery.orientationOf(context);
@@ -667,7 +667,10 @@ class _AnalyzerFullscreenState extends State<_AnalyzerFullscreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _current = ModalRoute.isCurrentOf(context) ?? true;
+    _current =
+        (ModalRoute.isCurrentOf(context) ?? true) &&
+        (defaultTargetPlatform != TargetPlatform.linux ||
+            TickerMode.valuesOf(context).enabled);
     _updateActivity();
   }
 
@@ -868,6 +871,66 @@ class _AnalyzerFullscreenState extends State<_AnalyzerFullscreen>
   );
 }
 
+String? _analyzerSourceHint(
+  AnalyzerController controller,
+  Adi2Controller? device,
+) {
+  if (device == null || device.offline || device.variant == null) return null;
+  if (device.variant!.isDac) return controller.spdifInputWarning(device);
+  final address = device.variant!.hasInput
+      ? analyzerCapturePairs(
+          device,
+          controller.captureChannels,
+        ).where((r) => r.index == controller.sourcePair).firstOrNull?.output
+      : analyzerLoopbackSource(device)?.address;
+  final source = address == null ? null : device.nonUsbOutputSource(address);
+  if (source == null) return null;
+  return trf('Quelle ist {quelle}, nicht USB.', {'quelle': source});
+}
+
+class _AnalyzerSourceHint extends StatelessWidget {
+  const _AnalyzerSourceHint(
+    this.text, {
+    this.short,
+    this.compact = false,
+    this.onTap,
+  });
+  final String text;
+
+  /// Shown instead of [text], which then only appears in the tooltip.
+  final String? short;
+  final bool compact;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = Text(
+      short ?? text,
+      key: const ValueKey('analyzer-source-hint'),
+      maxLines: compact ? 1 : 2,
+      overflow: TextOverflow.ellipsis,
+      style: (usesDesktopPopups ? dts : ts)(
+        compact ? 11 : 13,
+        color: Palette.amber,
+      ).copyWith(decoration: onTap == null ? null : TextDecoration.underline),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Tooltip(
+        message: onTap == null
+            ? text
+            : '$text\n${tr('Klicken, um die USB-Samplingrate anzupassen.')}',
+        child: onTap == null
+            ? label
+            : MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(onTap: onTap, child: label),
+              ),
+      ),
+    );
+  }
+}
+
 /// Public presentation surface also permits deterministic status widget tests.
 class AnalyzerDisplay extends StatelessWidget {
   const AnalyzerDisplay({
@@ -893,6 +956,16 @@ class AnalyzerDisplay extends StatelessWidget {
   final bool showToolSelector;
   final bool showLevelValues;
   static String analyzerSourceStatusText(AnalyzerController controller) {
+    if (controller.inputErrorDetail == 'capture_rate_unknown') {
+      return tr(
+        'Die Abtastrate der Linux-Aufnahme konnte nicht ermittelt werden.',
+      );
+    }
+    if (controller.inputErrorCode == 'deviceBusy') {
+      return tr(
+        'Das ADI-2 wird gerade von einem anderen Programm exklusiv benutzt.',
+      );
+    }
     if (controller.inputErrorCode == 'analyzer_capture_ambiguous') {
       return tr('Aufnahmegerät nicht eindeutig');
     }
@@ -933,6 +1006,9 @@ class AnalyzerDisplay extends StatelessWidget {
 
   static String statusText(AnalyzerStatus status) => switch (status) {
     AnalyzerStatus.permissionRequired => tr('Aufnahmeberechtigung fehlt'),
+    AnalyzerStatus.deviceBusy => tr(
+      'Das ADI-2 wird gerade von einem anderen Programm exklusiv benutzt.',
+    ),
     AnalyzerStatus.usbUnavailable => tr('USB-Aufnahme nicht verfügbar'),
     AnalyzerStatus.captureFailed => tr(
       'USB-Aufnahme unterbrochen. Erneut versuchen.',
@@ -1020,7 +1096,9 @@ class AnalyzerDisplay extends StatelessWidget {
                 deviceController!.value(source.address, OutIdx.loopback)!,
                 hasInput: deviceController!.variant!.hasInput,
               ).tap;
+        final inputLabel = dacSpdifInputLabel(deviceController);
         final sourceText =
+            inputLabel ??
             analogHint ??
             (source != null
                 ? '${deviceController?.variant?.isDac == true ? tr('Gilt für alle Ausgänge') : source.name} · ${tr('Loopback')} · ${tr(['Aus', 'pre FX', 'post FX', 'post −6 dB'][tap])}'
@@ -1035,13 +1113,13 @@ class AnalyzerDisplay extends StatelessWidget {
                 controller.sourcePair,
               )
             : '${tr('USB 1/2')} · $sourceText';
-        final loopbackLabel = trf('Loopback: {Quelle}', {
-          'Quelle': captureLabel,
-        });
+        final loopbackLabel =
+            inputLabel ?? trf('Loopback: {Quelle}', {'Quelle': captureLabel});
         final hasData =
             f != null &&
             (controller.status == AnalyzerStatus.running ||
                 controller.status == AnalyzerStatus.silent);
+        final sourceHint = _analyzerSourceHint(controller, deviceController);
         return Padding(
           padding: EdgeInsets.all(
             spectrumOnly
@@ -1067,11 +1145,14 @@ class AnalyzerDisplay extends StatelessWidget {
                     if (controller.status == AnalyzerStatus.silent)
                       controller.captureChannels > 2
                           ? tr('Kein Signal.')
-                          : source == null
+                          : source == null && inputLabel == null
                           ? tr('Kein Signal. Loopback aktivieren.')
                           : tr('Kein Signal.'),
                   ].join(' · '),
-                if (!hasData && compact) analyzerSourceStatusText(controller),
+                if (!hasData && compact)
+                  deviceController?.offline == true
+                      ? tr('Im Demo-Modus ist der Analyzer nicht verfügbar.')
+                      : analyzerSourceStatusText(controller),
                 if (analyzerDeveloperMode.value &&
                     controller.diagnosticText.isNotEmpty)
                   controller.diagnosticText,
@@ -1199,6 +1280,35 @@ class AnalyzerDisplay extends StatelessWidget {
                       ),
                       const SizedBox(height: 8),
                     ],
+                    if (sourceHint != null)
+                      _AnalyzerSourceHint(
+                        sourceHint,
+                        short: controller.spdifInputWarning(
+                          deviceController,
+                          short: true,
+                        ),
+                        compact: compact,
+                        // Linux: Hinweis selbst stellt die USB-Samplingrate ein.
+                        onTap:
+                            deviceController != null &&
+                                deviceController!.host.linuxAudio?['enabled'] ==
+                                    true &&
+                                dacSpdifLockedRate(deviceController) != null
+                            ? () => setLinuxAudio(
+                                context,
+                                deviceController!.host,
+                                rate: dacSpdifLockedRate(deviceController),
+                                follow: true,
+                              )
+                            : null,
+                      ),
+                    if (sourceHint != null &&
+                        deviceController != null &&
+                        dacSpdifLockedRate(deviceController) != null)
+                      LinuxAudioRateButton(
+                        host: deviceController!.host,
+                        rate: dacSpdifLockedRate(deviceController)!,
+                      ),
                     Expanded(
                       child: hasData
                           ? compact
@@ -1217,8 +1327,12 @@ class AnalyzerDisplay extends StatelessWidget {
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         Text(
-                                          controller.phoneMicrophone &&
-                                                  controller.inputRejected
+                                          deviceController?.offline == true
+                                              ? tr(
+                                                  'Im Demo-Modus ist der Analyzer nicht verfügbar.',
+                                                )
+                                              : controller.phoneMicrophone &&
+                                                    controller.inputRejected
                                               ? tr(
                                                   'Quelle: Handy-Mikrofon – ADI-2-Aufnahme nicht verfügbar',
                                                 )
@@ -1245,7 +1359,9 @@ class AnalyzerDisplay extends StatelessWidget {
                                             color: Palette.muted,
                                           ),
                                         ),
-                                        if (controller.status ==
+                                        if (deviceController?.offline == true)
+                                          const SizedBox.shrink()
+                                        else if (controller.status ==
                                             AnalyzerStatus.permissionRequired)
                                           TextButton(
                                             onPressed: () =>
@@ -1261,7 +1377,9 @@ class AnalyzerDisplay extends StatelessWidget {
                                         else if (controller.status ==
                                                 AnalyzerStatus.usbUnavailable ||
                                             controller.status ==
-                                                AnalyzerStatus.captureFailed)
+                                                AnalyzerStatus.captureFailed ||
+                                            controller.status ==
+                                                AnalyzerStatus.deviceBusy)
                                           TextButton(
                                             onPressed: controller.retry,
                                             child: Text(tr('Erneut versuchen')),

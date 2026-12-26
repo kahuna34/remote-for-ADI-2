@@ -1,3 +1,4 @@
+import 'linux_audio_settings.dart';
 import 'clip_indicator.dart';
 import 'host_device_choice.dart';
 import 'host_device_start_page.dart';
@@ -29,7 +30,7 @@ import '../analyzer/analyzer_controller.dart';
 import '../analyzer/analyzer_dsp.dart';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform;
 
 import '../l10n/l10n.dart';
 import '../store_build.dart';
@@ -640,7 +641,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             height: isTablet(context)
                                 ? MediaQuery.textScalerOf(context).scale(28)
                                 : null,
-                            child: c.offline || c.viaHost
+                            child:
+                                hostHasInterface &&
+                                    (c.demoDevices.isNotEmpty ||
+                                        (!c.embeddedHost &&
+                                            c.devices.length > 1))
+                                ? DesktopDeviceChoice(
+                                    local: c.usesLocalHost,
+                                    controller: c,
+                                    child: Text(
+                                      c.deviceLabel,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: ts(22, weight: 600),
+                                    ),
+                                  )
+                                : c.offline || c.viaHost
                                 ? FittedBox(
                                     fit: BoxFit.scaleDown,
                                     alignment: Alignment.centerLeft,
@@ -690,7 +706,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 : c.viaHost &&
                                       c.host.connected &&
                                       !c.host.deviceConnected
-                                ? tr('Getrennt')
+                                ? tr('Am Host wurde kein ADI-2 gefunden')
                                 : c.hostReconnecting
                                 ? tr('Verbinde neu …')
                                 : c.usbClockWarning
@@ -1254,7 +1270,7 @@ class ConnectPage extends StatelessWidget {
                 : trf('Host {name}', {'name': c.pendingHostName!})),
       }),
       ConnState.waitingForDevice when c.viaHost && !c.host.deviceConnected =>
-        tr('Getrennt'),
+        tr('Am Host wurde kein ADI-2 gefunden'),
       ConnState.waitingForDevice => trf('Warte auf Antwort von {name} …', {
         'name': c.device?.name,
       }),
@@ -1793,6 +1809,7 @@ class StatusPage extends StatelessWidget {
               ),
             ),
           ),
+        LinuxAudioSettings(host: ctrl.host, statusOnly: true),
         _StatusSection(
           title: tr('Gerät'),
           rows: [

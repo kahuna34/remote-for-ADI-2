@@ -185,22 +185,46 @@ void main() {
               matching: find.byType(InkWell),
             )
             .first;
-        expect(tester.widget<InkWell>(sourceTile).onTap, isNull);
-        // The shared Phones rule must keep the app's short status readable,
-        // and use live Line data even if Phones reports a stale source.
-        controller.values[(phones, OutIdx.source)] = 2;
-        for (final source in [1, 2, 0]) {
-          controller.values[(line, OutIdx.source)] = source;
-          controller.notifyListeners();
-          await tester.pumpAndSettle();
-          expect(
-            find.descendant(
-              of: sourceTile,
-              matching: find.text(controller.formatOutputSource(line)),
-            ),
-            findsOneWidget,
-          );
+        expect(tester.widget<InkWell>(sourceTile).onTap, isNotNull);
+        // DAC Phones has its own live source, independent of Line Out.
+        for (final (raw, label) in [(2, 'Optical'), (3, 'USB'), (0, 'Auto')]) {
+          controller.values[(phones, OutIdx.source)] = raw;
+          for (final source in [1, 2, 0]) {
+            controller.values[(line, OutIdx.source)] = source;
+            controller.notifyListeners();
+            await tester.pumpAndSettle();
+            expect(
+              find.descendant(of: sourceTile, matching: find.text(tr(label))),
+              findsOneWidget,
+            );
+          }
         }
+        // Short viewports scroll the output controls. Restore their offsets
+        // after the interaction so the layout checks keep the initial view.
+        final scrollOffsets = [
+          for (final state in tester.stateList<ScrollableState>(
+            find.ancestor(of: sourceTile, matching: find.byType(Scrollable)),
+          ))
+            (state.position, state.position.pixels),
+        ];
+        await tester.ensureVisible(sourceTile);
+        await tester.pumpAndSettle();
+        expect(sourceTile.hitTestable(), findsOneWidget);
+        await tester.tap(sourceTile);
+        await tester.pumpAndSettle();
+        controller.writes.clear();
+        await tester.tap(find.text('USB'));
+        await tester.pumpAndSettle();
+        expect(controller.writes, [(phones, OutIdx.source, 3)]);
+        expect(controller.value(line, OutIdx.source), 0);
+        expect(
+          find.descendant(of: sourceTile, matching: find.text('USB')),
+          findsOneWidget,
+        );
+        for (final (position, offset) in scrollOffsets) {
+          position.jumpTo(offset);
+        }
+        await tester.pumpAndSettle();
         final upper = materials(key('output-volume-buttons'));
         final shape = upper.first.shape! as RoundedRectangleBorder;
         expect(shape.side, const BorderSide(color: Palette.line));

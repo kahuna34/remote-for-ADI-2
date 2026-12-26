@@ -1,6 +1,8 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <flutter/standard_method_codec.h>
+#include <string>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -28,9 +30,45 @@ bool FlutterWindow::OnCreate() {
   if (!auxiliary_) {
     analyzer_capture_ = std::make_unique<AnalyzerCapture>(
         flutter_controller_->engine()->messenger(), GetHandle());
+    SetPropW(GetHandle(), L"RemoteForAdi2.HostWindow", reinterpret_cast<HANDLE>(1));
     host_player_ = std::make_unique<HostPlayer>(
         flutter_controller_->engine()->messenger(), GetHandle());
   }
+  activation_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+      flutter_controller_->engine()->messenger(), "adi2/host_window",
+      &flutter::StandardMethodCodec::GetInstance());
+  activation_->SetMethodCallHandler([](const auto& call, auto result) {
+    if (call.method_name() == "wheelNotchPixels") {
+      UINT lines = 3;
+      SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+      // Match FlutterWindow::UpdateScrollOffsetMultiplier and SendScroll's
+      // integer multiplier. Framework PointerEventConverter applies the DPI.
+      result->Success(flutter::EncodableValue(static_cast<double>(
+          static_cast<int>(static_cast<float>(lines) * 100.0 / 3.0))));
+      return;
+    }
+    if (call.method_name() != "allowExistingForeground") {
+      result->NotImplemented(); return;
+    }
+    EnumWindows([](HWND window, LPARAM) -> BOOL {
+      if (!GetPropW(window, L"RemoteForAdi2.HostWindow")) return TRUE;
+      DWORD process_id = 0;
+      GetWindowThreadProcessId(window, &process_id);
+      if (process_id == GetCurrentProcessId()) return TRUE;
+      // Only grant activation to another copy of this executable.
+      HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process_id);
+      if (!process) return TRUE;
+      wchar_t owner_path[32768], own_path[32768];
+      DWORD length = 32768;
+      const bool same = QueryFullProcessImageNameW(process, 0, owner_path, &length) &&
+          GetModuleFileNameW(nullptr, own_path, 32768) &&
+          _wcsicmp(owner_path, own_path) == 0;
+      CloseHandle(process);
+      if (same) { AllowSetForegroundWindow(process_id); return FALSE; }
+      return TRUE;
+    }, 0);
+    result->Success();
+  });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   // Dart selects manual, autostart or auxiliary window visibility.
@@ -42,6 +80,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  RemovePropW(GetHandle(), L"RemoteForAdi2.HostWindow");
+  activation_.reset();
   host_player_.reset();
   analyzer_capture_.reset();
   if (flutter_controller_) {

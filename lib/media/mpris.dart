@@ -36,7 +36,15 @@ MprisMetadata parseMprisMetadata(
   Uint8List? artLarge,
 }) {
   dynamic native(dynamic value) {
-    if (value is DBusValue) return native(value.toNative());
+    if (value is DBusValue) {
+      // DBusObjectPath/DBusSignature liefern sich selbst zurück (Firefox:
+      // mpris:trackid) – ohne diese Abfrage endet das in einer Endlosschleife.
+      final converted = value.toNative();
+      if (converted is DBusValue) {
+        return converted is DBusString ? converted.value : converted.toString();
+      }
+      return native(converted);
+    }
     if (value is Map) {
       return value.map((key, value) => MapEntry(key.toString(), native(value)));
     }

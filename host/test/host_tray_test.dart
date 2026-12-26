@@ -67,4 +67,42 @@ void main() {
       expect(calls.where((call) => call.method == 'icon'), isEmpty);
     },
   );
+
+  testWidgets(
+    'Linux skips equal menus and keeps replaced ones alive for late queries',
+    (tester) async {
+      final shown = <String?>[];
+      final freed = <String?>[];
+      late void Function(MenuItem) click;
+      final tray = HostTray(
+        legacy: trayManager,
+        linuxMenu: (menu, onClick) {
+          final key = menu.items!.single.key;
+          shown.add(key);
+          click = onClick;
+          return () => freed.add(key);
+        },
+      );
+      final listener = _Listener();
+      tray.addListener(listener);
+      Menu menu(String key, {bool? checked}) => Menu(
+        items: [MenuItem(key: key, label: key, checked: checked)],
+      );
+      await tray.setContextMenu(menu('a'));
+      await tray.setContextMenu(menu('a'));
+      expect(shown, ['a']);
+      await tray.setContextMenu(menu('b'));
+      expect(shown, ['a', 'b']);
+      await tester.pump(const Duration(seconds: 59));
+      expect(freed, isEmpty);
+      await tester.pump(const Duration(seconds: 2));
+      expect(freed, ['a']);
+      await tray.setContextMenu(menu('b', checked: true));
+      expect(shown, ['a', 'b', 'b']);
+      click(MenuItem(key: 'b'));
+      expect(listener.keys, ['b']);
+      tray.removeListener(listener);
+      await tester.pump(const Duration(seconds: 61));
+    },
+  );
 }

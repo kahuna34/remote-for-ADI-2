@@ -91,7 +91,11 @@ class _Analyzer extends AnalyzerController {
   @override
   bool get hasFreshLevels => owners.isNotEmpty;
   @override
-  Future<void> setHostSource(HostClient? host) async {}
+  Future<void> setHostSource(
+    HostClient? host, {
+    Object? deviceIdentity,
+    bool available = true,
+  }) async {}
   @override
   Future<void> setActiveFor(Object owner, bool active) async {
     active ? owners.add(owner) : owners.remove(owner);

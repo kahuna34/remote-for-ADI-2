@@ -3,52 +3,156 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import '../theme.dart';
 import 'desktop_popup.dart';
 import '../../l10n/l10n.dart';
 
-/// A wheel notch makes one edit; small trackpad deltas need 20 logical pixels.
-/// Claim even sub-threshold/disabled events so an enclosing page cannot scroll.
+// Volume values and wheel steps are in 0.1 dB.
+const desktopWheelRaiseBelow50 = 200;
+const desktopWheelRaiseBelow30 = 120;
+const desktopWheelRaiseBelow15 = 60;
+const desktopWheelRaiseFrom15 = 30;
+
+/// Upward budget, frozen at the first upward step of each wheel movement.
+int desktopWheelRaiseLimit(int raw) => switch (raw) {
+  < -500 => desktopWheelRaiseBelow50,
+  < -300 => desktopWheelRaiseBelow30,
+  < -150 => desktopWheelRaiseBelow15,
+  _ => desktopWheelRaiseFrom15,
+};
+
+/// Accumulate high-resolution wheel fractions. On Windows the native host
+/// supplies Flutter's scroll multiplier; DPI is applied exactly as by Flutter.
 class DesktopScrollStepper extends StatefulWidget {
   const DesktopScrollStepper({
     super.key,
     required this.onStep,
     required this.child,
     this.maxUpSteps,
+    this.maxUpStepsAtStart,
   });
   final ValueChanged<int>? onStep;
   final Widget child;
-
-  /// Schutz für Lautstärke: höchstens so viele Schritte nach oben pro
-  /// Drehbewegung. Danach zählt „lauter“ erst wieder nach [upPause] ohne
-  /// Mausrad-Ereignis (frei laufende Räder, Nachlauf der Magic Mouse).
   final int? maxUpSteps;
-  static const upPause = Duration(milliseconds: 500);
 
+  /// Takes precedence over [maxUpSteps]; evaluated once at the first up step.
+  final int Function()? maxUpStepsAtStart;
+  static const upPause = Duration(milliseconds: 300);
   @override
   State<DesktopScrollStepper> createState() => _DesktopScrollStepperState();
 }
 
 class _DesktopScrollStepperState extends State<DesktopScrollStepper> {
   double _delta = 0;
-  Timer? _reset;
+  Timer? _reset, _acceleration;
   int _upSteps = 0;
-  DateTime _lastEvent = DateTime.fromMillisecondsSinceEpoch(0);
+  int? _upLimit;
+  bool _upStarted = false;
+  int _lastDirection = 0;
+  bool _fast = false;
+  double? _windowsNotchPixels;
+  bool _readingWindowsNotch = false;
+  final _pendingScroll = <double>[];
 
   @override
-  void didUpdateWidget(DesktopScrollStepper oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.onStep == null) {
-      _delta = 0;
-      _reset?.cancel();
+  void initState() {
+    super.initState();
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      _readingWindowsNotch = true;
+      unawaited(_readWindowsNotch());
+    }
+  }
+
+  Future<void> _readWindowsNotch() async {
+    try {
+      final pixels = await const MethodChannel('adi2/host_window')
+          .invokeMethod<num>('wheelNotchPixels');
+      if (mounted && pixels != null && pixels > 0) {
+        _windowsNotchPixels = pixels.toDouble();
+      }
+    } on MissingPluginException {
+      // Embedders without normalization forward the native 120-unit raster.
+    } on PlatformException {
+      // Keep native-unit accumulation if the platform query is unavailable.
+    } finally {
+      _readingWindowsNotch = false;
+      final pending = List<double>.of(_pendingScroll);
+      _pendingScroll.clear();
+      if (mounted) {
+        for (final dy in pending) {
+          _scroll(dy);
+        }
+      }
     }
   }
 
   @override
-  void dispose() {
+  void didUpdateWidget(DesktopScrollStepper oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onStep == null) _clear();
+  }
+
+  void _clear() {
+    _pendingScroll.clear();
+    _delta = 0;
+    _upSteps = 0;
+    _upLimit = null;
+    _upStarted = false;
+    _lastDirection = 0;
+    _fast = false;
     _reset?.cancel();
+    _acceleration?.cancel();
+  }
+
+  @override
+  void dispose() {
+    _clear();
     super.dispose();
+  }
+
+  void _scroll(double dy) {
+    if (widget.onStep == null || !dy.isFinite) return;
+    if (_readingWindowsNotch) {
+      _pendingScroll.add(dy);
+      return;
+    }
+    _reset?.cancel();
+    _reset = Timer(DesktopScrollStepper.upPause, _clear);
+    if (_delta.sign != dy.sign) _delta = 0;
+    final windows = defaultTargetPlatform == TargetPlatform.windows;
+    final extent = windows
+        ? (_windowsNotchPixels == null
+              ? 120.0
+              : _windowsNotchPixels! / View.of(context).devicePixelRatio)
+        : 20.0;
+    _delta += !windows && dy.abs() >= 120 ? dy / 6 : dy;
+    while (_delta.abs() + 1e-9 >= extent) {
+      final direction = _delta < 0 ? 1 : -1;
+      _delta += direction * extent;
+      if (_delta.abs() < 1e-9) _delta = 0;
+      if (direction > 0 && !_upStarted) {
+        _upLimit = widget.maxUpStepsAtStart?.call() ?? widget.maxUpSteps;
+        _upStarted = true;
+      }
+      final steps = _fast && direction == _lastDirection ? 3 : 1;
+      _lastDirection = direction;
+      _fast = true;
+      _acceleration?.cancel();
+      _acceleration = Timer(
+        const Duration(milliseconds: 60),
+        () => _fast = false,
+      );
+      for (var i = 0; i < steps; i++) {
+        if (direction > 0 && _upLimit != null) {
+          if (_upSteps >= _upLimit!) break;
+          _upSteps++;
+        }
+        widget.onStep!(direction);
+      }
+    }
   }
 
   @override
@@ -57,28 +161,7 @@ class _DesktopScrollStepperState extends State<DesktopScrollStepper> {
     onPointerSignal: (event) {
       if (event is! PointerScrollEvent || event.scrollDelta.dy == 0) return;
       GestureBinding.instance.pointerSignalResolver.register(event, (_) {
-        if (widget.onStep == null) return;
-        final dy = event.scrollDelta.dy;
-        if (!dy.isFinite) return;
-        final now = DateTime.now();
-        if (now.difference(_lastEvent) >= DesktopScrollStepper.upPause) {
-          _upSteps = 0;
-        }
-        _lastEvent = now;
-        if (_delta.sign != dy.sign) _delta = 0;
-        _delta += dy;
-        _reset?.cancel();
-        _reset = Timer(const Duration(milliseconds: 250), () => _delta = 0);
-        if (_delta.abs() < 20) return;
-        final direction = _delta < 0 ? 1 : -1;
-        // Discard overshoot: accelerated wheels must never make multi-steps.
-        _delta = 0;
-        final max = widget.maxUpSteps;
-        if (direction > 0 && max != null) {
-          if (_upSteps >= max) return;
-          _upSteps++;
-        }
-        widget.onStep!(direction);
+        _scroll(event.scrollDelta.dy);
       });
     },
     child: widget.child,

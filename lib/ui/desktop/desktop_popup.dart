@@ -510,6 +510,7 @@ Future<T?> showDesktopChoice<T>({
   required T? value,
   required List<DesktopChoiceItem<T>> items,
   Rect? anchor,
+  Widget? Function(BuildContext, DesktopChoiceItem<T>)? trailingBuilder,
 }) => showDesktopPopup<T>(
   context: context,
   width: 380,
@@ -557,9 +558,11 @@ Future<T?> showDesktopChoice<T>({
                       item.disabledReason!,
                       style: dts(11, color: Palette.muted),
                     ),
-              trailing: item.value == value
-                  ? const Icon(Icons.check, size: 18, color: Palette.amber)
-                  : null,
+              trailing:
+                  trailingBuilder?.call(ctx, item) ??
+                  (item.value == value
+                      ? const Icon(Icons.check, size: 18, color: Palette.amber)
+                      : null),
               onTap: item.enabled ? () => Navigator.pop(ctx, item.value) : null,
             ),
           ),

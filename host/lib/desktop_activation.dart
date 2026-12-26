@@ -16,6 +16,14 @@ class DesktopActivation {
     }
   }
 
+  /// The second process owns Windows' foreground permission. Transfer it
+  /// before asking the existing process to restore and focus its window.
+  static Future<void> prepareSecondLaunch() async {
+    if (Platform.isWindows) {
+      await _channel.invokeMethod<void>('allowExistingForeground');
+    }
+  }
+
   static Future<void> present() async {
     if (Platform.isMacOS) {
       await _channel.invokeMethod<void>('present');

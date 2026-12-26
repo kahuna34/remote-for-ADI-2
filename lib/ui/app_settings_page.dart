@@ -1,3 +1,4 @@
+import 'linux_audio_settings.dart';
 import 'settings_catalog.dart';
 import 'desktop/desktop_licenses.dart';
 import '../analyzer/analyzer_controller.dart';
@@ -7,12 +8,13 @@ import 'host_connect_page.dart';
 import 'desktop/desktop_widgets.dart';
 import 'desktop/desktop_popup.dart';
 import '../desktop/host_interface.dart';
+import '../desktop/desktop_host_actions.dart';
 import '../desktop/desktop_windows.dart';
 
 import '../eq/eq_library_feature.dart';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform;
 
 import 'browser_interface_setting.dart';
 
@@ -57,6 +59,20 @@ class AppSettingsPage extends StatelessWidget {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
             children: [
+              if (!kIsWeb &&
+                  defaultTargetPlatform == TargetPlatform.linux &&
+                  DesktopHostActions.maybeOf(context)?.onQuit != null)
+                Tooltip(
+                  message: tr(
+                    'Beendet den Host ganz. Fenster schließen blendet ihn nur aus.',
+                  ),
+                  child: ListTile(
+                    key: const ValueKey('linux-quit'),
+                    leading: const Icon(Icons.power_settings_new),
+                    title: Text(tr('Host beenden')),
+                    onTap: DesktopHostActions.maybeOf(context)!.onQuit,
+                  ),
+                ),
               // Je nach Modus nur der passende Editor: Hauptansicht-Farben
               // ohne Custom-Modus, Custom-Editor nur im Custom-Modus.
               _AppSettingControl(
@@ -173,6 +189,7 @@ class AppSettingsPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 20),
               ],
+              if (ctrl != null) LinuxAudioSettings(host: ctrl!.host),
               _AppSettingControl(setting: AppSetting.setup, ctrl: ctrl, np: np),
               _AppSettingControl(
                 setting: AppSetting.privacy,
@@ -267,6 +284,10 @@ class _DesktopSettingsDialogState extends State<DesktopSettingsDialog> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (_category == SettingsCategory.connection &&
+                  settings.contains(AppSetting.host) &&
+                  widget.ctrl != null)
+                LinuxAudioSettings(host: widget.ctrl!.host),
               if (settings.isNotEmpty)
                 Text(title, style: dts(14, weight: 600, color: Palette.amber)),
               const SizedBox(height: 16),
@@ -848,7 +869,7 @@ class _AppSettingControl extends StatelessWidget {
         trailing: usesDesktopPopups
             ? SizedBox(
                 width: 130,
-                child: DesktopSelection<int>(
+                child: DesktopDropdown<int>(
                   value: AppSettings.instance.linuxAnalyzerFps,
                   items: [
                     for (final fps in [30, 60])
@@ -885,7 +906,7 @@ class _AppSettingControl extends StatelessWidget {
       ),
       AppSetting.language =>
         usesDesktopPopups
-            ? DesktopSelection<AppLanguage>(
+            ? DesktopDropdown<AppLanguage>(
                 value: AppLang.instance.language,
                 items: [
                   for (final l in AppLanguage.values)

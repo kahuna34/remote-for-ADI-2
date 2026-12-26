@@ -208,7 +208,11 @@ class _Analyzer extends AnalyzerController {
   int get levelRevision => revision;
   // Frames and freshness are supplied by this fixture, without host capture.
   @override
-  Future<void> setHostSource(HostClient? host) async {}
+  Future<void> setHostSource(
+    HostClient? host, {
+    Object? deviceIdentity,
+    bool available = true,
+  }) async {}
   @override
   void setMeterOnlyFor(Object owner, bool value) {}
   @override

@@ -19,19 +19,27 @@ const List<String> _ioRates = [
   '–',
 ];
 
-/// Interne Sample-Rate (Index wie Device-Parameter "Sample Rate", erweitert).
+/// Interne Sample-Rate (IOStatus 1, Bit 16..20). Gleiche Zählung mit Lücken wie
+/// bei den Digitaleingängen, nach oben fortgesetzt: je Verdopplung vier Werte.
+/// Am ADI-2 DAC mit allen USB-Raten von 44,1 bis 768 kHz gemessen (21.12.2026).
 const List<String> internalRates = [
   '32k',
   '44.1k',
   '48k',
+  '–',
   '64k',
   '88.2k',
   '96k',
+  '–',
   '128k',
   '176.4k',
   '192k',
+  '–',
+  '–',
   '352.8k',
   '384k',
+  '–',
+  '–',
   '705.6k',
   '768k',
 ];

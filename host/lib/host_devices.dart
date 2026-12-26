@@ -15,10 +15,18 @@ import 'isolated_host_analyzer.dart';
 
 String hostDeviceId(String key) => sha256.convert(utf8.encode(key)).toString();
 
-HostAnalyzer deviceAnalyzer(HostMidiDevice device) => Platform.isLinux
+// Keep the worker factory's captured context limited to a sendable name. The
+// device-rate callback stays on the UI isolate and reads its live controller.
+HostAnalyzerCapture Function() _linuxDeviceCapture(String name) =>
+    () => LinuxHostAnalyzerCapture(deviceName: name);
+
+HostAnalyzer deviceAnalyzer(
+  HostMidiDevice device, {
+  int? Function()? deviceRate,
+}) => Platform.isLinux
     ? IsolatedHostAnalyzer(
-        captureFactory: () =>
-            LinuxHostAnalyzerCapture(deviceName: device.captureName),
+        deviceRate: deviceRate,
+        captureFactory: _linuxDeviceCapture(device.captureName),
       )
     : HostAnalyzer(
         capture: NativeHostAnalyzerCapture(
@@ -36,11 +44,21 @@ class HostDevices {
     required this.local,
     this.startup,
     HostClient Function()? clientFactory,
-    HostAnalyzer Function(HostMidiDevice)? analyzerFactory,
-  }) : _clientFactory = clientFactory ?? HostClient.new,
-       _analyzerFactory = analyzerFactory ?? deviceAnalyzer;
+    this.analyzerFactory,
+  }) : _clientFactory = clientFactory ?? HostClient.new;
   final HostClient Function() _clientFactory;
-  final HostAnalyzer Function(HostMidiDevice) _analyzerFactory;
+  final HostAnalyzer Function(HostMidiDevice)? analyzerFactory;
+  HostAnalyzer _makeAnalyzer(HostMidiDevice device) =>
+      analyzerFactory?.call(device) ??
+      deviceAnalyzer(
+        device,
+        deviceRate: () {
+          final rate =
+              controllers[hostDeviceId(device.key)]?.status?.internalRate;
+          final khz = double.tryParse((rate ?? '').replaceAll('k', ''));
+          return khz == null ? null : (khz * 1000).round();
+        },
+      );
   final HostServer server;
   final DesktopMidi primary;
   final HostCredentials? local;
@@ -50,6 +68,7 @@ class HostDevices {
   final controllers = <String, Adi2Controller>{};
   bool _closed = false;
   String? primaryId;
+  Set<String> _present = {};
 
   Future<void> refresh() async {
     if (_closed) return;
@@ -82,11 +101,11 @@ class HostDevices {
               midi: port,
               persist: server.persist,
               player: server.player,
-              analyzer: _analyzerFactory(device),
+              analyzer: _makeAnalyzer(device),
             );
       if (isPrimary && runtime.targetId == null) {
         await runtime.analyzer.dispose();
-        runtime.analyzer = _analyzerFactory(device);
+        runtime.analyzer = _makeAnalyzer(device);
       }
       runtime.describeDevice(id, device.label);
       if (!isPrimary) server.addDevice(runtime);
@@ -108,6 +127,11 @@ class HostDevices {
       }
     }
     await server.reconnectDevices();
+    final present = found.map((d) => d.key).toSet();
+    if (present.length != _present.length || !present.containsAll(_present)) {
+      _present = present;
+      await server.restartAnalyzers();
+    }
   }
 
   Future<void> activateDevice(String id) async {

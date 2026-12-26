@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:adi2_host/host_analyzer.dart';
 import 'package:adi2_host/isolated_host_analyzer.dart';
 import 'package:adi2_remote/analyzer/analyzer_dsp.dart';
+import 'package:adi2_remote/analyzer/linux_capture.dart';
 import 'package:adi2_remote/host/host_analyzer_protocol.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -43,6 +44,32 @@ class _Capture implements HostAnalyzerCapture {
   }
 }
 
+class _SlowLinuxCapture extends LinuxHostAnalyzerCapture {
+  _SlowLinuxCapture(this.observer);
+  final SendPort observer;
+  final _started = Completer<void>();
+  final _input = StreamController<dynamic>.broadcast();
+  @override
+  Stream<dynamic> get events => _input.stream;
+  @override
+  Future<void> start() async {
+    observer.send(['rate', fallbackRate]);
+    observer.send('starting');
+    await _started.future;
+  }
+
+  @override
+  Future<void> stop() async {
+    if (!_started.isCompleted) _started.complete();
+    observer.send('stopped');
+  }
+}
+
+IsolatedHostAnalyzer _slowLinux(SendPort observer) => IsolatedHostAnalyzer(
+  deviceRate: () => 88200,
+  captureFactory: () => _SlowLinuxCapture(observer),
+);
+
 IsolatedHostAnalyzer _create(
   SendPort observer, {
   bool fail = false,
@@ -57,7 +84,72 @@ IsolatedHostAnalyzer _create(
 HostAnalyzerCapture _brokenFactory() =>
     throw StateError('fake factory failure');
 
+class _PidCapture implements HostAnalyzerCapture {
+  final input = StreamController<dynamic>.broadcast();
+  @override
+  Stream<dynamic> get events => input.stream;
+  @override
+  Future<void> start() async =>
+      updateLinuxAnalyzerWorkerCaptures(this, [654321]);
+  @override
+  Future<void> stop() async =>
+      updateLinuxAnalyzerWorkerCaptures(this, const []);
+}
+
+HostAnalyzerCapture _pidCapture() => _PidCapture();
+
 void main() {
+  test(
+    'worker forwards exact capture PIDs and clears them after stop/dispose',
+    () async {
+      final host = IsolatedHostAnalyzer(captureFactory: _pidCapture);
+      try {
+        expect(isLinuxAnalyzerCapture(654321), false);
+        await host.start('ui', AnalyzerBandResolution.third, (_, _) {});
+        expect(isLinuxAnalyzerCapture(654321), true);
+        expect(isLinuxAnalyzerCapture(654322), false);
+        await host.stop('ui');
+        expect(isLinuxAnalyzerCapture(654321), false);
+        await host.start('ui', AnalyzerBandResolution.third, (_, _) {});
+        expect(isLinuxAnalyzerCapture(654321), true);
+      } finally {
+        await host.dispose();
+      }
+      expect(isLinuxAnalyzerCapture(654321), false);
+    },
+  );
+  test(
+    'Round 71: worker stop interrupts a pending Linux capture start',
+    () async {
+      final observer = ReceivePort();
+      final started = Completer<void>();
+      int? reportedRate;
+      final subscription = observer.listen((message) {
+        if (message is List && message.first == 'rate') {
+          reportedRate = message[1] as int?;
+        }
+        if (message == 'starting' && !started.isCompleted) started.complete();
+      });
+      final host = _slowLinux(observer.sendPort);
+      try {
+        final starting = host.start(
+          'ui',
+          AnalyzerBandResolution.third,
+          (_, _) {},
+        );
+        await started.future.timeout(const Duration(seconds: 5));
+        expect(reportedRate, 88200);
+        await host.stop('ui').timeout(const Duration(seconds: 2));
+        await starting;
+        expect(host.analysisCount, 0);
+      } finally {
+        await host.dispose();
+        await subscription.cancel();
+        observer.close();
+      }
+    },
+  );
+
   test('worker forwards selected source and all six channel meters', () async {
     final events = ReceivePort();
     final sub = events.listen((_) {});

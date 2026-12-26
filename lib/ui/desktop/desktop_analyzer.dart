@@ -89,13 +89,16 @@ class _DesktopAnalyzerView extends StatelessWidget {
             (controller.status == AnalyzerStatus.running ||
                 controller.status == AnalyzerStatus.silent);
         final source = analyzerLoopbackSource(deviceController);
+        final sourceHint = _analyzerSourceHint(controller, deviceController);
         final sourceName = controller.captureChannels > 2
             ? analyzerDesktopCaptureSourceLabel(
                 deviceController,
                 controller.captureChannels,
                 controller.sourcePair,
               )
-            : source?.name ?? tr('USB 1/2');
+            : dacSpdifInputLabel(deviceController) ??
+                  source?.name ??
+                  tr('USB 1/2');
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -110,7 +113,7 @@ class _DesktopAnalyzerView extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      '${tr('Analyzer')} · ${trf('Loopback: {Quelle}', {'Quelle': sourceName})}',
+                      '${tr('Analyzer')} · ${dacSpdifInputLabel(deviceController) ?? trf('Loopback: {Quelle}', {'Quelle': sourceName})}',
                       key: const ValueKey('desktop-analyzer-title'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -246,6 +249,26 @@ class _DesktopAnalyzerView extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 6),
+            if (hasData && sourceHint != null)
+              _AnalyzerSourceHint(
+                sourceHint,
+                short: controller.spdifInputWarning(
+                  deviceController,
+                  short: true,
+                ),
+                compact: true,
+                onTap:
+                    deviceController != null &&
+                        deviceController!.host.linuxAudio?['enabled'] == true &&
+                        dacSpdifLockedRate(deviceController) != null
+                    ? () => setLinuxAudio(
+                        context,
+                        deviceController!.host,
+                        rate: dacSpdifLockedRate(deviceController),
+                        follow: true,
+                      )
+                    : null,
+              ),
             Expanded(
               child: SizedBox.expand(
                 key: const ValueKey('desktop-analyzer-spectrum'),

@@ -36,7 +36,7 @@ Future<void> _showDesktopSettings(
                     const SizedBox(height: 12),
                     Text(tr('Sprache'), style: dts(12)),
                     const SizedBox(height: 8),
-                    DesktopSelection<AppLanguage>(
+                    DesktopDropdown<AppLanguage>(
                       value: AppLang.instance.language,
                       items: [
                         for (final l in AppLanguage.values)
@@ -44,11 +44,12 @@ Future<void> _showDesktopSettings(
                       ],
                       onChanged: AppLang.instance.set,
                     ),
+                    LinuxAudioSettings(host: ctrl.host),
                     if (!kIsWeb) ...[
                       const SizedBox(height: 16),
                       Text(tr('Analyzer-Bildrate'), style: dts(12)),
                       const SizedBox(height: 8),
-                      DesktopSelection<int>(
+                      DesktopDropdown<int>(
                         key: const ValueKey('desktop-analyzer-fps'),
                         value: AppSettings.instance.linuxAnalyzerFps,
                         items: [

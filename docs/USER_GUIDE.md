@@ -1,6 +1,6 @@
 # Remote for ADI-2 — User guide
 
-Version **1.4.1 (13)** · [Project overview](../README.md) · [Deutsch](BENUTZERHANDBUCH.md)
+Version **1.4.2 (14)** · [Project overview](../README.md) · [Deutsch](BENUTZERHANDBUCH.md)
 
 This guide describes the current app. Controls depend on the selected model and values reported by the device. Screenshots show Android devices and the English interface. The app has been tested with all supported ADI-2 models on an Android smartphone and an Android tablet, and with the ADI-2 DAC on a Mac, also through the host. Player integration uses the active media session on Android, Apple Music on iPhone and the computer player through a host.
 
@@ -75,7 +75,7 @@ When the ADI-2 is connected by USB to a Mac or Windows PC, **Remote for ADI-2 Ho
 
 ### Installing and starting the host
 
-On Windows, run **Remote-for-ADI-2-Host-Windows-Setup-1.4.0.exe**. The host installs for your user account only and needs no administrator rights. Start it at the end of setup or any time from the Start menu (**All apps → Remote for ADI-2 Host**). Remove it under **Settings → Apps → Installed apps**; the uninstaller asks whether settings and pairings should be deleted too. On a Mac, drag the app into Applications; remove it by deleting it from Applications.
+On Windows, run **Remote-for-ADI-2-Host-Windows-Setup-1.4.2.exe**. The host installs for your user account only and needs no administrator rights. Start it at the end of setup or any time from the Start menu (**All apps → Remote for ADI-2 Host**). Remove it under **Settings → Apps → Installed apps**; the uninstaller asks whether settings and pairings should be deleted too. On a Mac, drag the app into Applications; remove it by deleting it from Applications.
 
 A normal start opens the interface. The icon appears in the Mac menu bar or the Windows notification area, possibly behind the ^ arrow. Left-click opens the interface; right-click opens the menu. Closing the window hides it; the host and existing smartphone connections keep running. Starting the program again brings the running interface forward. Autostart opens no window. **Exit** in the icon menu quits the program.
 
@@ -136,6 +136,14 @@ The choice is saved and can also be changed in App settings. The analyzer and pl
 
 **App settings → Analyzer frame rate** offers **30 / 60 fps**, default **30**. This applies to the local desktop analyzer on Mac, Windows and Linux, including its separate window. Connections to another host and smartphones retain their existing rate. 30 fps reduces processing load.
 
+When **Toggle** is configured on the device (DAC: **Mute Line when** = Toggle Ph/Line or Toggle Plugged; Pro: Toggle Phones/Line not Off), a **Toggle** button appears next to the **Outputs** heading. It switches like pressing VOLUME on the device; the app follows the device state.
+
+**Demo Mode** at the bottom left starts a demo device at any time. Demo devices appear in the device list next to real devices and can be exited or removed from the menu; prepared settings stay saved. The analyzer is not available in demo mode.
+
+Closing the window only hides the host. To quit it completely, use **Quit host** at the bottom left on Linux, or **Exit** in the tray or menu bar menu. Starting the host again while it is running brings the existing window to the front.
+
+Mouse wheel on faders: one notch is one step; turning faster accelerates. Volume increases by wheel are limited per movement.
+
 ### Control another computer
 
 Both computers must be on the same network. On the computer with the ADI-2 connected by USB, start the host and choose **Pair client…** in the icon menu. On the controlling computer, use **HOST** or **CLIENT** to open **Connect via host**, select the other computer and enter its code. The interface then controls that computer’s ADI-2; analyzer and player data also come from there. The badge changes to **CLIENT** in blue. **This computer** in host selection returns to the local host and marks its entry as active.
@@ -167,6 +175,12 @@ On Mac, grant microphone access to **Remote for ADI-2 Host** when first using it
 Connect the ADI-2 by USB and enable **MIDI Control → ON**. A normal start opens the interface; closing the window keeps the program running in the tray. Right-click the icon for **Open interface**, **Pair client…**, autostart and **Exit**. Autostart runs only in the background. Smartphone pairing and host-to-host control work as described in the [host chapter](#control-through-a-computer-host).
 
 The analyzer captures the selected ADI-2 USB pair through **PipeWire/PulseAudio**. To compare with the device display, select **post FX** loopback, Bars and **1/3 octave**. **post −6 dB** reads 6 dB lower. Capture is bit-perfect; Linux needs no calibration and does not offer it. The local desktop frame rate can be set to **30 / 60 fps**. Player control uses **MPRIS** and requires a player supporting that interface, such as VLC.
+
+### Sample rate on Linux
+
+Digital sources (SPDIF coax/optical) can only be measured over USB when the USB and SPDIF sample rates match. If they differ, the analyzer shows a notice such as **Sample rate: SPDIF 44.1 ≠ USB 48 kHz**; click it to adjust the USB rate. The gear menu offers **USB sample rate** (Automatic or a fixed rate) and **Match SPDIF sample rate**.
+
+Every change asks for confirmation first. On the **ADI-2 DAC**, only the DAC's rate changes; the PC sample rate stays the same and music from the PC is resampled for the DAC. With source USB or Auto, the DAC follows the PC rate again as soon as no program uses it. On Pro models, the rate is changed for the whole PC. Other programs always take priority: while programs are using the DAC (or, on Pro models, audio), the app does not change the rate and names them. If another program changes the rate, the app accepts it.
 
 ## Outputs
 
@@ -794,6 +808,8 @@ On Linux, capture uses PipeWire/PulseAudio; see the [Linux chapter](#linux).
 The analyzer source selector shows available USB pairs and their assignments, for example **5/6 · Phones 3/4 post**. On DAC, select only the shared **Loopback source**: **Off**, **pre FX**, **post FX** or **post −6 dB**. There is no output selector; changing outputs does not write a new loopback value. Which output supplies post FX has not yet been measured. On Pro / 2/4, choose **Automatic (active output)** or a particular output and the loopback source. Each USB pair can be assigned to only one output: a competing route is switched off first with a brief notification; other pairs are preserved. Loopback on USB 1/2 replaces analog input recording on that pair and requires confirmation on first use on Pro / 2/4. Loopback changes only through an explicit action on the device, in the source menu or in the analyzer source selector. **Automatic** uses the currently selected output as the target of an explicit analyzer change; output selection, readbacks and reopening the analyzer never change an existing route. The information line identifies routing and capture sample rate; on DAC, the shared source is shown without assigning it to an output.
 
 Use **post FX** for comparison with the analyzer on the device display: the display measures after EQ/effects. The loopback tap is before Volume; Loudness remains volume-dependent. **pre FX** excludes those effects; **post −6 dB** reads 6 dB lower in the app analyzer. Horizontal device level meters can use a different tap.
+
+On the ADI-2 DAC, the SPDIF input can be measured with **USB (Rec coax)** or **USB (Rec opt.)** and loopback **Off**. The output then plays USB playback, not the SPDIF signal; USB and SPDIF sample rates must match. When the output source is not USB, the analyzer and level meters show that computer playback is not audible on this output.
 
 ### Display and readings
 

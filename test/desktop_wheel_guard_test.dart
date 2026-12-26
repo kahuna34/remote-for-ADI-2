@@ -24,7 +24,7 @@ void main() {
       tester.binding.handlePointerEvent(
         PointerScrollEvent(position: center, scrollDelta: Offset(0, dy)),
       );
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
     }
 
     // Frei laufendes Rad: viele Rasten nach oben.
@@ -37,13 +37,16 @@ void main() {
       await wheel(120);
     }
     expect(steps.where((d) => d < 0), hasLength(5));
-    // Nach einer Pause zählt lauter wieder.
-    await tester.runAsync(
-      () => Future<void>.delayed(
-        DesktopScrollStepper.upPause + const Duration(milliseconds: 50),
-      ),
-    );
+    // Nach 299 ms seit dem letzten Event bleibt dieselbe Bewegung begrenzt.
+    await tester.pump(
+      const Duration(milliseconds: 239),
+    ); // wheel() pumpt 60 ms.
+    await wheel(-120);
+    expect(steps.where((d) => d > 0), hasLength(3));
+    // Erst 300 ms ohne Event starten ein neues Budget.
+    await tester.pump(const Duration(milliseconds: 240));
     await wheel(-120);
     expect(steps.where((d) => d > 0), hasLength(4));
+    await tester.pumpWidget(const SizedBox());
   });
 }

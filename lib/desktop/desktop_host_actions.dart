@@ -7,6 +7,7 @@ class DesktopHostActions extends InheritedWidget {
     super.key,
     required this.clientCount,
     required this.onPair,
+    this.onQuit,
     this.clients = const [],
     this.version,
     this.devices = const [],
@@ -20,7 +21,7 @@ class DesktopHostActions extends InheritedWidget {
   final int clientCount;
   final List<DesktopHostClient> clients;
   final String? version;
-  final VoidCallback? onPair;
+  final VoidCallback? onPair, onQuit;
   final List<DesktopHostDevice> devices;
   final String? selectedDevice;
   final Future<void> Function(String)? onSelectDevice;
@@ -41,7 +42,8 @@ class DesktopHostActions extends InheritedWidget {
       onOpenDeviceWindow != oldWidget.onOpenDeviceWindow ||
       deviceChanging != oldWidget.deviceChanging ||
       deviceNotice != oldWidget.deviceNotice ||
-      onPair != oldWidget.onPair;
+      onPair != oldWidget.onPair ||
+      onQuit != oldWidget.onQuit;
 }
 
 /// A session-local port ID and a privacy-preserving display label.

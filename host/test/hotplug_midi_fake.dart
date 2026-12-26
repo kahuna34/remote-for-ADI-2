@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 class HotplugMidiCommand extends Fake implements MidiCommand {
   List<MidiDevice> ports = [device()];
   final cached = <String, MidiDevice>{};
+  final _devices = <MidiDevice>{};
   final packets = StreamController<MidiPacket>.broadcast();
   final setup = StreamController<MidiSetupChange>.broadcast();
   final sent = <Uint8List>[];
@@ -23,6 +24,7 @@ class HotplugMidiCommand extends Fake implements MidiCommand {
 
   @override
   Future<List<MidiDevice>> get devices async {
+    _devices.addAll(ports);
     for (final id in cached.keys.toList()) {
       if (!ports.any((p) => p.id == id)) {
         final stale = cached.remove(id)!;
@@ -41,6 +43,7 @@ class HotplugMidiCommand extends Fake implements MidiCommand {
     MidiDevice device, {
     Duration? awaitConnectionTimeout,
   }) async {
+    _devices.add(device);
     connections++;
     openedIds.add(device.id);
     cached[device.id] = device;
@@ -50,6 +53,7 @@ class HotplugMidiCommand extends Fake implements MidiCommand {
 
   @override
   void disconnectDevice(MidiDevice device) {
+    _devices.add(device);
     disconnections++;
     closedIds.add(device.id);
     // This throws on the disposed device used by DesktopMidi before round 42.
@@ -80,5 +84,10 @@ class HotplugMidiCommand extends Fake implements MidiCommand {
   Future<void> disposeFake() async {
     await packets.close();
     await setup.close();
+    for (final device in {..._devices, ...ports, ...cached.values}) {
+      device.dispose();
+    }
+    cached.clear();
+    _devices.clear();
   }
 }

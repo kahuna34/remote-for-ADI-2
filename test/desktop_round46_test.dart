@@ -57,6 +57,11 @@ class _Controller extends Adi2Controller {
       value(address, index) ?? fallback;
   @override
   int? eqValue(int address, int index) => value(address, index);
+
+  final demoStarts = <(Adi2Variant, String?)>[];
+  @override
+  Future<void> startOffline(Adi2Variant v, {String? label}) async =>
+      demoStarts.add((v, label));
 }
 
 class _Windows extends DesktopWindows {
@@ -247,4 +252,43 @@ void main() {
       );
     }
   }
+
+  testWidgets('Demo button starts a demo while a device is connected', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1100, 700);
+    addTearDown(tester.view.reset);
+    final c = _Controller(Adi2Variant.dac);
+    final np = NowPlaying(hostOnly: true);
+    final windows = _Windows();
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      c.dispose();
+      np.dispose();
+      windows.dispose();
+    });
+    await tester.pumpWidget(
+      DesktopWindowScope(
+        windows: windows,
+        child: MaterialApp(
+          theme: buildTheme(),
+          builder: (context, child) =>
+              DesktopCompactScale(preferDesktop: true, child: child!),
+          home: Scaffold(
+            body: HomePage(ctrl: c, np: np, updatesReady: false),
+          ),
+        ),
+      ),
+    );
+    await pumpDesktopIo(tester);
+    expect(find.text('• HOST'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('desktop-demo-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('desktop-demo-ADI-2/4 Pro SE')));
+    await tester.pumpAndSettle();
+    expect(c.demoStarts, [(Adi2Variant.pro4se, 'ADI-2/4 Pro SE')]);
+    expect(tester.takeException(), isNull);
+  }, variant: desktop);
 }

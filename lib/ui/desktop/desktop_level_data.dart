@@ -2,6 +2,7 @@ import '../../device/adi2_controller.dart';
 import '../../device/loopback.dart';
 import '../../device/loopback_routing.dart';
 import '../../analyzer/analyzer_routing.dart';
+import '../../analyzer/dac_spdif_input.dart';
 import '../../protocol/adi2_codec.dart';
 import '../../protocol/adi2_params.dart';
 import '../../protocol/usb_record_channels.dart';
@@ -10,14 +11,23 @@ import '../../protocol/usb_record_channels.dart';
 /// The physical DAC's shared loopback does not identify an individual output.
 bool desktopUsbCaptureAvailable(Adi2Controller c) => usbCaptureAvailable(c);
 
-/// ADI-2 DAC: kein Eingang und kein Basic Mode, USB 1/2 trägt immer den
-/// gemeinsamen Loopback.
+/// ADI-2 DAC: USB 1/2 carries the shared loopback or the selected SPDIF input.
 bool _dacCaptureAvailable(Adi2Controller c) =>
     c.variant?.isDac == true &&
     c.state == ConnState.connected &&
     !c.offline &&
     !c.hostReconnecting &&
     c.status != null;
+
+/// Each strip uses an input measurement when its confirmed source matches
+/// the active DAC recording route. Its own output gain applies.
+bool desktopOutputMeterInput(Adi2Controller c, int output) {
+  final source = dacSpdifRecordSource(c);
+  final address = c.outputSourceFollowsLine(output) ? Adi2Addr.line : output;
+  return source != null &&
+      c.confirmedValue(address, OutIdx.source) == source &&
+      c.value(address, OutIdx.source) == source;
+}
 
 int? _desktopSourceValue(Adi2Controller c, int output) => c.value(
   c.outputSourceFollowsLine(output) ? Adi2Addr.line : output,
@@ -51,7 +61,13 @@ List<int> desktopOutputMeterReadbackKeys(Adi2Controller c) {
       if (hasOwnLoopback(v, a)) a << 8 | OutIdx.loopback,
     if (v.hasInput) Adi2Addr.device << 8 | 8,
     for (final a in _outputAddresses(v))
-      for (final i in [OutIdx.volume, OutIdx.dim, OutIdx.mute, OutIdx.source])
+      for (final i in [
+        OutIdx.volume,
+        OutIdx.dim,
+        OutIdx.mute,
+        OutIdx.source,
+        if (v.isDac && a != Adi2Addr.ph34) OutIdx.refLevel,
+      ])
         a << 8 | i,
   ];
 }
@@ -198,7 +214,9 @@ List<DesktopInputState> desktopInputStates(Adi2Controller c) {
 /// Pre-FX cannot predict output EQ/loudness/width, even with the same source.
 int? desktopOutputMeterTap(Adi2Controller c, int output, {int channels = 2}) {
   final v = c.variant;
-  if (v != null && v.isDac) return _dacMeterTap(c, output);
+  if (v != null && v.isDac) {
+    return desktopOutputMeterInput(c, output) ? 0 : _dacMeterTap(c, output);
+  }
   if (v == null ||
       !desktopUsbCaptureAvailable(c) ||
       !hasOwnLoopback(v, output)) {
@@ -299,6 +317,7 @@ String? desktopOutputMeterHint(
 }) {
   if (c.variant?.isDac == true) {
     if (!_dacCaptureAvailable(c)) return 'Kein USB-Pegel';
+    if (desktopOutputMeterInput(c, output)) return null;
     final route = desktopOutputLoopback(c, output);
     if (route == null) return 'Loopback unbekannt';
     if (route.tap == 0) return _desktopLoopbackOffHint(c, output);

@@ -10,6 +10,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 
 import 'analyzer_dsp.dart';
+import 'dac_spdif_input.dart';
+import 'linux_capture_activity.dart';
 import 'clip_hold.dart';
 import 'analyzer_multichannel.dart';
 import 'analyzer_calibration.dart';
@@ -25,6 +27,7 @@ enum AnalyzerStatus {
   starting,
   permissionRequired,
   usbUnavailable,
+  deviceBusy,
   captureFailed,
   running,
   silent,
@@ -36,7 +39,11 @@ class AnalyzerController extends ChangeNotifier {
   Future<T?> _invoke<T>(String method, [dynamic arguments]) async {
     if (kIsWeb) return null;
     if (!_isLinux) return _method.invokeMethod<T>(method, arguments);
-    final capture = _linux ??= LinuxAnalyzerCapture();
+    final capture = _linux ??= LinuxAnalyzerCapture(
+      deviceName: _deviceController?.device?.name,
+      deviceRate: _deviceRate,
+      useSystemRate: _useSystemRate,
+    );
     switch (method) {
       case 'permission':
       case 'requestPermission':
@@ -64,27 +71,61 @@ class AnalyzerController extends ChangeNotifier {
         host?.deviceConnected == true &&
         host?.deviceChanging != true;
     _hostDeviceRevision = host?.deviceRevision ?? 0;
+    _hostAnalyzerRevision = host?.analyzerRevision ?? 0;
     _host?.addListener(_hostChanged);
     AppSettings.instance.addListener(_settingsChanged);
+    if (_isLinux) {
+      LinuxCaptureActivity.active.addListener(_windowActivityChanged);
+    }
     analyzerDeveloperMode.addListener(_diagnosticsChanged);
     _applyBallistics(AppSettings.instance.analyzerBallistics);
     _applyPeakHoldDuration();
   }
+  void _windowActivityChanged() {
+    if (_disposed) return;
+    // Interrupt a slow local discovery/start immediately; the queued reconcile
+    // below still serializes the final stop and any subsequent restoration.
+    if (!LinuxCaptureActivity.active.value && _linux != null) {
+      unawaited(_linux!.stop());
+    }
+    _operations = _operations.then((_) => _reconcile());
+  }
+
+  bool _useSystemRate() => linuxDacDeviceRate(_deviceController) != null;
+
+  int? _deviceRate() {
+    final label = _deviceController?.status?.internalRate;
+    final khz = double.tryParse((label ?? '').replaceAll('k', ''));
+    return khz == null ? null : (khz * 1000).round();
+  }
+
   Adi2Controller? _deviceController;
 
   /// Share verified local/host capture metadata with every source picker.
   void bindDeviceController(Adi2Controller? controller) {
     if (identical(_deviceController, controller)) return;
     _deviceController = controller;
-    controller?.updateAnalyzerCaptureChannels(
-      hasCaptureLayout ? captureChannels : null,
-    );
+    void syncLayout() {
+      if (!_disposed && identical(_deviceController, controller)) {
+        controller?.updateAnalyzerCaptureChannels(
+          hasCaptureLayout ? captureChannels : null,
+        );
+      }
+    }
+
+    // Panels bind during mounting. Notify sibling device views after the build.
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => syncLayout());
+    } else {
+      syncLayout();
+    }
   }
 
   HostClient? _host, _requestedHost;
   int _sourceGeneration = 0;
   bool _hostReady = false, _hostSuspended = false;
-  int _hostDeviceRevision = 0;
+  int _hostDeviceRevision = 0, _hostAnalyzerRevision = 0;
   bool get viaHost => _host != null;
   bool get _localDesktop =>
       hostHasInterface &&
@@ -162,6 +203,7 @@ class AnalyzerController extends ChangeNotifier {
       pairFrame(2) == null,
       pairFrame(3) == null,
       hasFreshLevels,
+      _zeroSeconds > 2,
       frame?.sampleRate,
       inputRejected,
       inputErrorCode,
@@ -190,9 +232,48 @@ class AnalyzerController extends ChangeNotifier {
 
   String? get hostPlatform => _host?.analyzerPlatform;
 
-  Future<void> setHostSource(HostClient? host) {
+  Future<void> setDeviceSource(Adi2Controller? device) {
+    final route = dacSpdifRoute(device);
+    if (_spdifRoute != route) {
+      _spdifRoute = route;
+      _zeroSeconds = 0;
+    }
+    bindDeviceController(device);
+    final hosted = device != null && (device.viaHost || device.embeddedHost);
+    return setHostSource(
+      hosted ? device.host : null,
+      // The host owns readiness and its disconnected/unsupported diagnostics.
+      // Mobile capture keeps its existing permission and route checks.
+      available:
+          hosted ||
+          !hostHasInterface ||
+          device == null ||
+          device.state == ConnState.connected,
+      deviceIdentity: device == null || device.device == null || hosted
+          ? null
+          : (
+              device.device?.id,
+              device.device?.name,
+              (device.devices.map((d) => d.id).toList()..sort()).join('|'),
+            ),
+    );
+  }
+
+  Object? _deviceIdentity;
+  bool _sourceAvailable = true;
+  Future<void> setHostSource(
+    HostClient? host, {
+    Object? deviceIdentity,
+    bool available = true,
+  }) {
     if (_disposed) return _operations;
-    if (identical(_requestedHost, host)) return _operations;
+    if (identical(_requestedHost, host) &&
+        _deviceIdentity == deviceIdentity &&
+        _sourceAvailable == available) {
+      return _operations;
+    }
+    _deviceIdentity = deviceIdentity;
+    _sourceAvailable = available;
     _requestedHost = host;
     final generation = ++_sourceGeneration;
     // Source changes are capture barriers: stop the old source before assigning
@@ -204,6 +285,10 @@ class AnalyzerController extends ChangeNotifier {
       if (_disposed || generation != _sourceGeneration) return;
       _host?.removeListener(_hostChanged);
       _host = host;
+      if (_isLinux && _linux != null) {
+        await _linux!.dispose();
+        _linux = null;
+      }
       captureChannels = 2;
       hasCaptureLayout = false;
       _deviceController?.updateAnalyzerCaptureChannels(null);
@@ -214,6 +299,7 @@ class AnalyzerController extends ChangeNotifier {
           host?.deviceConnected == true &&
           host?.deviceChanging != true;
       _hostDeviceRevision = host?.deviceRevision ?? 0;
+      _hostAnalyzerRevision = host?.analyzerRevision ?? 0;
       _hostSuspended = false;
       host?.addListener(_hostChanged);
       await _reconcile();
@@ -221,10 +307,19 @@ class AnalyzerController extends ChangeNotifier {
     return _operations;
   }
 
+  Object? _warningUsbRate;
   void _hostChanged() {
     if (_disposed) return;
     final host = _host;
     if (host == null) return;
+    final warningRate = (
+      host.linuxAudio?['deviceRate'],
+      host.linuxAudio?['deviceName'],
+    );
+    if (_warningUsbRate != warningRate) {
+      _warningUsbRate = warningRate;
+      notifyListeners();
+    }
     if (host.reconnecting) {
       hasCaptureLayout = false;
       _deviceController?.updateAnalyzerCaptureChannels(null);
@@ -241,7 +336,9 @@ class AnalyzerController extends ChangeNotifier {
         host.analyzerAvailable &&
         host.deviceConnected &&
         !host.deviceChanging;
-    final changed = ready != _hostReady || deviceChanged;
+    final captureChanged = _hostAnalyzerRevision != host.analyzerRevision;
+    _hostAnalyzerRevision = host.analyzerRevision;
+    final changed = ready != _hostReady || deviceChanged || captureChanged;
     if (deviceChanged) {
       _calibrationGeneration++;
       captureChannels = 2;
@@ -544,12 +641,42 @@ class AnalyzerController extends ChangeNotifier {
 
   static const _method = MethodChannel('adi2/analyzer');
   static const _events = EventChannel('adi2/analyzer/events');
+  StreamSubscription<dynamic>? _nativeSubscription;
+  late final StreamController<dynamic> _localEvents =
+      StreamController<dynamic>.broadcast(
+        onListen: () {
+          _nativeSubscription ??= _events.receiveBroadcastStream().listen(
+            _localEvents.add,
+            onError: _localEvents.addError,
+            onDone: () {
+              _nativeSubscription = null;
+              _localEvents.addError(
+                PlatformException(code: 'analyzer_no_input'),
+              );
+            },
+          );
+        },
+      );
+
   StreamSubscription<dynamic>? _subscription;
   Future<void> _operations = Future.value();
   bool _desired = false, _running = false, _disposed = false;
   Timer? _watchdog;
   final _frameAge = Stopwatch();
   double _silence = 0;
+  double _zeroSeconds = 0;
+  Object? _spdifRoute;
+  double get spdifZeroSeconds => _zeroSeconds;
+  String? spdifInputWarning(Adi2Controller? device, {bool short = false}) =>
+      dacSpdifInputWarning(
+        device,
+        short: short,
+        usbRate:
+            linuxDacDeviceRate(device) ??
+            rawFrame?.sampleRate ??
+            frame?.sampleRate,
+        zeroSeconds: _zeroSeconds,
+      );
   int? _rate;
   AnalyzerDsp? _pcmDsp;
   int captureChannels = 2;
@@ -830,10 +957,15 @@ class AnalyzerController extends ChangeNotifier {
       // Lokale Aufnahme stellt die Audio-Sitzung um; jedes Starten und
       // Stoppen unterbricht kurz eine laufende Wiedergabe. Beim Wischen
       // zwischen Kopfbereichen läuft sie deshalb noch eine Minute weiter.
-      _visibilityStop ??= Timer(visibilityGrace(viaHost: _host != null), () {
-        _visibilityStop = null;
-        if (!_disposed && _activeOwners.isEmpty) unawaited(setActive(false));
-      });
+      _visibilityStop ??= Timer(
+        _isLinux
+            ? const Duration(milliseconds: 500)
+            : visibilityGrace(viaHost: _host != null),
+        () {
+          _visibilityStop = null;
+          if (!_disposed && _activeOwners.isEmpty) unawaited(setActive(false));
+        },
+      );
     }
     return _operations;
   }
@@ -858,7 +990,10 @@ class AnalyzerController extends ChangeNotifier {
   }
 
   Future<void> _reconcile() async {
-    if (_disposed || !_desired) {
+    if (_disposed ||
+        !_desired ||
+        !_sourceAvailable ||
+        (_isLinux && !LinuxCaptureActivity.active.value)) {
       await _stop();
       return;
     }
@@ -890,7 +1025,13 @@ class AnalyzerController extends ChangeNotifier {
       }
       final allowed =
           host != null || (await _invoke<bool>('permission') ?? false);
-      if (!_desired || _disposed || !identical(host, _requestedHost)) return;
+      if (!_desired ||
+          !_sourceAvailable ||
+          (_isLinux && !LinuxCaptureActivity.active.value) ||
+          _disposed ||
+          !identical(host, _requestedHost)) {
+        return;
+      }
       if (!allowed) {
         status = AnalyzerStatus.permissionRequired;
         _notify();
@@ -899,8 +1040,12 @@ class AnalyzerController extends ChangeNotifier {
       _subscription = host != null
           ? host.analyzerEvents.stream.listen(_hostEvent)
           : (_isLinux
-                    ? (_linux ??= LinuxAnalyzerCapture()).events
-                    : _events.receiveBroadcastStream())
+                    ? (_linux ??= LinuxAnalyzerCapture(
+                        deviceName: _deviceController?.device?.name,
+                        deviceRate: _deviceRate,
+                        useSystemRate: _useSystemRate,
+                      )).events
+                    : _localEvents.stream)
                 .listen(
                   _event,
                   onError: (_) {
@@ -938,10 +1083,17 @@ class AnalyzerController extends ChangeNotifier {
       } else {
         await _invoke<void>('start', {
           'bandsPerOctave': bandResolution.bandsPerOctave,
+          if (_deviceController?.device?.name case final String name)
+            'deviceName': name,
           if (analyzerDeveloperMode.value) 'diagnostics': true,
         });
       }
-      if (!_desired || _disposed) await _stop();
+      if (!_desired ||
+          !_sourceAvailable ||
+          _disposed ||
+          (_isLinux && !LinuxCaptureActivity.active.value)) {
+        await _stop();
+      }
     } on PlatformException {
       await _failed();
     } on MissingPluginException {
@@ -998,6 +1150,7 @@ class AnalyzerController extends ChangeNotifier {
       diagnostics = Map<String, dynamic>.from(info);
     }
     if (data['status'] case final String code) {
+      _zeroSeconds = 0;
       _cancelHostDisplay();
       inputRejected = true;
       inputErrorCode = code;
@@ -1006,6 +1159,7 @@ class AnalyzerController extends ChangeNotifier {
       status = switch (code) {
         'permissionDenied' ||
         'analyzer_permission' => AnalyzerStatus.permissionRequired,
+        'deviceBusy' => AnalyzerStatus.deviceBusy,
         'analyzer_capture_ambiguous' ||
         'usbUnavailable' ||
         'routeMismatch' ||
@@ -1105,6 +1259,11 @@ class AnalyzerController extends ChangeNotifier {
       bassSpectrum.reset();
       bands.reset();
     }
+    if (rawFrame?.sampleRate != next.sampleRate) _zeroSeconds = 0;
+    _zeroSeconds =
+        next.peak.isNotEmpty && next.peak.every((v) => v <= analyzerFloor)
+        ? _zeroSeconds + next.seconds
+        : 0;
     rawFrame = next;
     _measurement?.add(next);
     _frameAge
@@ -1224,8 +1383,11 @@ class AnalyzerController extends ChangeNotifier {
         /* Unsupported embedding. */
       }
     }
-    // Native stop above is the capture barrier. EventChannel's broadcast
-    // onCancel is void; its returned subscription future is not a native ack.
+    // Keep the native EventChannel attached until disposal. Its asynchronous
+    // onCancel must never stop a freshly restarted device capture.
+    // Detaching these in-process listeners is synchronous. Their cancellation
+    // future is not a native capture acknowledgement (and may belong to another
+    // zone). The explicit native stop above remains the capture barrier.
     unawaited(_subscription?.cancel());
     _subscription = null;
     _pcmDsp = null;
@@ -1233,6 +1395,7 @@ class AnalyzerController extends ChangeNotifier {
     _pairFrames.clear();
     _captureMeters.reset();
     _silence = 0;
+    _zeroSeconds = 0;
     frame = null;
     _clearCalibrationRoute();
     device = null;
@@ -1254,12 +1417,19 @@ class AnalyzerController extends ChangeNotifier {
     _activeOwners.clear();
     _host?.removeListener(_hostChanged);
     AppSettings.instance.removeListener(_settingsChanged);
+    if (_isLinux) {
+      LinuxCaptureActivity.active.removeListener(_windowActivityChanged);
+    }
     analyzerDeveloperMode.removeListener(_diagnosticsChanged);
     _cancelHostDisplay();
     _disposed = true;
     _desired = false;
     _operations = _operations.then((_) async {
       await _stop();
+      // EventChannel's void onCancel does not acknowledge the platform stop.
+      unawaited(_nativeSubscription?.cancel());
+      _nativeSubscription = null;
+      await _localEvents.close();
       await _linux?.dispose();
     });
     clips.dispose();

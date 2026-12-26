@@ -17,6 +17,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.4.2",
+          "buildVersion": "14",
+          "date": "2026-12-26",
+          "localizedDescription": "Version 1.4.2: correct sample rate display from 88.2 kHz, ADI-2 DAC SPDIF input in the analyzer, mouse wheel and Link Volume improvements.",
+          "downloadURL": "https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.2/Remote-for-ADI-2-iPhone-1.4.2.ipa",
+          "size": 9799182,
+          "minOSVersion": "15.0"
+        },
+        {
           "version": "1.4.1",
           "buildVersion": "13",
           "date": "2026-12-18",
@@ -62,12 +71,12 @@
           "NSLocalNetworkUsageDescription": "Connects to Remote for ADI-2 Host on your computer over Wi-Fi."
         }
       },
-      "version": "1.4.1",
-      "buildVersion": "13",
-      "versionDate": "2026-12-18",
-      "versionDescription": "Version 1.4.1: EQ undo/redo on the desktop, confirmation before discarding unsaved EQ changes, pairing fixes for several devices and windows.",
-      "downloadURL": "https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.1/Remote-for-ADI-2-iPhone-1.4.1.ipa",
-      "size": 9759713
+      "version": "1.4.2",
+      "buildVersion": "14",
+      "versionDate": "2026-12-26",
+      "versionDescription": "Version 1.4.2: correct sample rate display from 88.2 kHz, ADI-2 DAC SPDIF input in the analyzer, mouse wheel and Link Volume improvements.",
+      "downloadURL": "https://github.com/kahuna34/remote-for-ADI-2/releases/download/v1.4.2/Remote-for-ADI-2-iPhone-1.4.2.ipa",
+      "size": 9799182
     }
   ],
   "news": []

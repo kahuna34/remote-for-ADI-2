@@ -2,6 +2,62 @@
 // Platzhalter wie {n} müssen in beiden Sprachen gleich heißen.
 
 const Map<String, String> stringsEn = {
+  'Der DAC folgt wieder der Samplingrate des PCs.':
+      'The DAC will follow the PC sample rate again.',
+  'Der DAC läuft dann über USB mit {rate} kHz. Die Samplingrate des PCs bleibt gleich. Musik vom PC wird für den DAC umgerechnet.': 'The DAC will then use {rate} kHz over USB. The PC sample rate stays the same. Music from the PC is resampled for the DAC.',
+  'Andere Programme nutzen gerade den DAC ({namen}). Die App ändert die Rate nicht.': 'Other programs are currently using the DAC ({namen}). The app will not change the rate.',
+  'Die USB-Samplingrate wird für den ganzen PC auf {rate} kHz gestellt. Andere Programme können dadurch unterbrochen werden oder müssen umrechnen. Die SPDIF-Samplingrate passt nicht unbedingt zu ihnen.': 'The USB sample rate will be set to {rate} kHz for the entire PC. Other programs may be interrupted or need to resample. The SPDIF sample rate does not necessarily suit them.',
+  'Die USB-Samplingrate wird für den ganzen PC auf Automatisch gestellt. Andere Programme können dadurch unterbrochen werden oder müssen umrechnen. Die SPDIF-Samplingrate passt nicht unbedingt zu ihnen.': 'The USB sample rate will be set to Automatic for the entire PC. Other programs may be interrupted or need to resample. The SPDIF sample rate does not necessarily suit them.',
+  'Die Benutzerkonfiguration wird angepasst und der Audiodienst neu gestartet.':
+      'The user configuration will be updated and the audio service restarted.',
+  'Umstellen': 'Change rate',
+  'Rate von einem anderen Programm geändert': 'Rate changed by another program',
+  'Andere Programme nutzen gerade Audio ({namen}). Die App ändert die Rate nicht.': 'Other programs are currently using audio ({namen}). The app will not change the rate.',
+  'Aktive Audioprogramme konnten nicht geprüft werden. Die App ändert die Rate nicht.': 'Active audio programs could not be checked. The app will not change the rate.',
+  'Host beenden': 'Quit host',
+  'Beendet den Host ganz. Fenster schließen blendet ihn nur aus.':
+      'Quits the host completely. Closing the window only hides it.',
+
+  'Fortfahren': 'Continue',
+  'Rate in Audio-MIDI-Setup ändern.': 'Change the rate in Audio MIDI Setup.',
+  'USB-Samplingrate auf {spdif} kHz stellen':
+      'Set USB sample rate to {spdif} kHz',
+  'Die Benutzerkonfiguration wird angepasst und der Audiodienst neu gestartet. Bei aktivierter SPDIF-Anpassung gilt dies auch für weitere Ratenwechsel.': 'The user configuration will be updated and the audio service restarted. When SPDIF matching is enabled, this also applies to subsequent rate changes.',
+  'Audio wird kurz unterbrochen': 'Audio will be briefly interrupted',
+  'An SPDIF-Samplingrate anpassen': 'Match SPDIF sample rate',
+  'USB-Samplingrate': 'USB sample rate',
+  'Eingestellt. Gilt, sobald Audio läuft.':
+      'Set. Takes effect once audio is running.',
+  'Umstellen hat nicht gewirkt': 'Rate change did not take effect',
+  'USB läuft mit {rate} kHz': 'USB is running at {rate} kHz',
+  'Rate im jeweiligen Audioprogramm einstellen.':
+      'Set the rate in the audio application.',
+  'Werkzeug fehlt: {tool}. Paket: {package}.':
+      'Missing tool: {tool}. Package: {package}.',
+  'Audiosystem-Version unbekannt.': 'Audio system version unknown.',
+  'Audiosystem: {system}': 'Audio system: {system}',
+  'Eingang SPDIF coax': 'Input SPDIF coax',
+  'Eingang Optical': 'Input Optical',
+  'Am Ausgang ist dann die USB-Wiedergabe zu hören, nicht das SPDIF-Signal. USB- und SPDIF-Samplingrate müssen gleich sein.': 'The output will then play USB playback, not the SPDIF signal. USB and SPDIF sample rates must match.',
+  'Samplingrate: SPDIF {spdif} ≠ USB {usb} kHz':
+      'Sample rate: SPDIF {spdif} ≠ USB {usb} kHz',
+  'Kein SPDIF-Signal': 'No SPDIF signal',
+  'Klicken, um die USB-Samplingrate anzupassen.':
+      'Click to adjust the USB sample rate.',
+  'SPDIF-Eingang {spdif} kHz, USB {usb} kHz – Samplingraten müssen gleich sein.':
+      'SPDIF input {spdif} kHz, USB {usb} kHz – sample rates must match.',
+  'Kein Signal vom SPDIF-Eingang. USB- und SPDIF-Samplingrate prüfen.':
+      'No signal from the SPDIF input. Check USB and SPDIF sample rates.',
+  'Quelle ist {quelle}, nicht USB. Wiedergabe vom Computer ist an diesem Ausgang nicht zu hören.': 'Source is {quelle}, not USB. Playback from the computer is not audible on this output.',
+  'Quelle ist {quelle}, nicht USB.': 'Source is {quelle}, not USB.',
+  'Die Abtastrate der Linux-Aufnahme konnte nicht ermittelt werden.':
+      'The Linux capture sample rate could not be determined.',
+  'Das ADI-2 wird gerade von einem anderen Programm exklusiv benutzt.':
+      'The ADI-2 is in exclusive use by another program.',
+  'Demo': 'Demo',
+  'Demo starten': 'Start demo',
+  'Modus': 'Mode',
+  'Toggle': 'Toggle',
   'Rückgängig': 'Undo',
   'Wiederholen': 'Redo',
   'Ungespeicherte EQ-Änderungen verwerfen?': 'Discard unsaved EQ changes?',
@@ -17,6 +73,7 @@ const Map<String, String> stringsEn = {
   'Gerätefenster konnte nicht geöffnet werden': 'Could not open device window',
   'Gerät wählen': 'Choose device',
   'Auswahl merken': 'Remember selection',
+  'Welches ADI-2 soll gesteuert werden?': 'Which ADI-2 do you want to control?',
   'Gerätewahl beim Start merken': 'Remember device choice at startup',
   'Gerätewahl konnte nicht gespeichert werden': 'Could not save device choice',
   'Gerät auswählen': 'Select device',
@@ -338,6 +395,8 @@ const Map<String, String> stringsEn = {
   'Dieser Host unterstützt den Analyzer noch nicht. Host aktualisieren.':
       'This host does not support the analyzer yet. Update the host.',
   'Keine Verbindung zum Host.': 'No connection to the host.',
+  'Im Demo-Modus ist der Analyzer nicht verfügbar.':
+      'The analyzer is not available in demo mode.',
   'Am Host: Datenschutz → Mikrofon → Desktop-Apps Zugriff erlauben.': 'On the host: Privacy → Microphone → Allow desktop apps to access your microphone.',
   'Am Mac: Systemeinstellungen → Datenschutz & Sicherheit → Mikrofon → Remote for ADI-2 Host erlauben.': 'On the Mac: System Settings → Privacy & Security → Microphone → Allow Remote for ADI-2 Host.',
   'Keine ADI-2-USB-Aufnahme am Host verfügbar. Gerät und Aufnahmeformat prüfen.': 'No ADI-2 USB capture available on the host. Check the device and capture format.',
@@ -989,6 +1048,10 @@ const Map<String, String> stringsEn = {
   'Verbunden über USB{rate}': 'Connected via USB{rate}',
   'App': 'App',
   'Beenden': 'Exit',
+  'Demo beenden': 'Exit demo',
+  'Demo-Gerät entfernen': 'Remove demo device',
+  'Demo-Gerät entfernen?': 'Remove demo device?',
+  '„{name}“ wird aus der Geräteauswahl entfernt. Vorbereitete Einstellungen bleiben gespeichert.': '“{name}” will be removed from the device list. Prepared settings will remain saved.',
   'Neu einlesen': 'Refresh',
   'Setup {n}': 'Setup {n}',
   'Setups': 'Setups',
@@ -1280,7 +1343,7 @@ const Map<String, String> stringsEn = {
   '384k': '384k',
   '705.6k': '705.6k',
   '768k': '768k',
-  'SPDIF-Eingang': 'SPDIF Input',
+  'SPDIF-Eingang': 'SPDIF input',
   'Coax': 'Coax',
   'SRC-Modus': 'SRC Mode',
   'AES In': 'AES In',

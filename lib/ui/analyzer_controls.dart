@@ -10,6 +10,7 @@ import '../analyzer/analyzer_controller.dart';
 import '../analyzer/analyzer_calibration.dart';
 import '../analyzer/analyzer_dsp.dart';
 import '../analyzer/analyzer_routing.dart';
+import '../analyzer/dac_spdif_input.dart';
 import '../app_settings.dart';
 import '../device/adi2_controller.dart';
 import '../device/loopback.dart';
@@ -562,6 +563,37 @@ class _AnalyzerLoopbackControlsState extends State<AnalyzerLoopbackControls> {
     }
     _changing = true;
     try {
+      if (tap == 4 && ctrl.variant?.isDac == true) {
+        if (dacSpdifInputKeepsSource(ctrl)) {
+          selectDacSpdifInput(ctrl);
+          return;
+        }
+        final accepted = await showDesktopDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(tr('SPDIF-Eingang')),
+            content: Text(
+              tr(
+                'Am Ausgang ist dann die USB-Wiedergabe zu hören, nicht das SPDIF-Signal. USB- und SPDIF-Samplingrate müssen gleich sein.',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(tr('Abbrechen')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(tr('Bestätigen')),
+              ),
+            ],
+          ),
+        );
+        if (accepted == true && mounted && ctrl == widget.ctrl) {
+          selectDacSpdifInput(ctrl);
+        }
+        return;
+      }
       if (tap != 0 &&
           ctrl.variant?.hasInput == true &&
           !AppSettings.instance.analyzerLoopbackConfirmed) {
@@ -634,7 +666,9 @@ class _AnalyzerLoopbackControlsState extends State<AnalyzerLoopbackControls> {
               ctrl!.value(selected.address, OutIdx.loopback)!,
               hasInput: ctrl.variant!.hasInput,
             );
-      final tap = deviceLoopback == null
+      final tap = dacSpdifRecordSource(ctrl) != null
+          ? 4
+          : deviceLoopback == null
           ? _routing.tap
           : deviceLoopback.pair == 0
           ? deviceLoopback.tap
@@ -669,11 +703,19 @@ class _AnalyzerLoopbackControlsState extends State<AnalyzerLoopbackControls> {
               underline: const SizedBox.shrink(),
               value: tap,
               items: [
-                for (var i = 0; i < 4; i++)
+                for (var i = 0; i < (ctrl?.variant?.isDac == true ? 5 : 4); i++)
                   DropdownMenuItem(
                     value: i,
                     child: Text(
-                      tr(['Aus', 'pre FX', 'post FX', 'post −6 dB'][i]),
+                      tr(
+                        [
+                          'Aus',
+                          'pre FX',
+                          'post FX',
+                          'post −6 dB',
+                          'SPDIF-Eingang',
+                        ][i],
+                      ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -712,9 +754,11 @@ class _AnalyzerLoopbackControlsState extends State<AnalyzerLoopbackControls> {
             controlWidth: 280,
             trailing: AnalyzerChoices<int>(
               key: const ValueKey('analyzer-loopback-tap'),
-              values: const [0, 1, 2, 3],
+              values: [0, 1, 2, 3, if (ctrl?.variant?.isDac == true) 4],
               value: tap,
-              label: (i) => tr(['Aus', 'pre FX', 'post FX', 'post −6 dB'][i]),
+              label: (i) => tr(
+                ['Aus', 'pre FX', 'post FX', 'post −6 dB', 'SPDIF-Eingang'][i],
+              ),
               onSelected: enabled ? (value) => _set(outputValue, value) : null,
             ),
           ),
